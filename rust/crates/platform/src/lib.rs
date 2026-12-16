@@ -7,6 +7,7 @@ use usage_core::{
 
 pub mod bar_json;
 pub mod geometry;
+pub mod screenshot;
 
 #[cfg(unix)]
 pub mod unix_common;
@@ -177,14 +178,23 @@ pub struct NativeHostState {
 /// Cross-platform handle to the native taskbar / menu bar / tray host.
 pub struct PlatformHost {
     #[cfg(target_os = "windows")]
-    inner: windows::WindowsPlatformHost,
+    inner: Option<windows::WindowsPlatformHost>,
     #[cfg(target_os = "macos")]
-    inner: macos::MacPlatformHost,
+    inner: Option<macos::MacPlatformHost>,
     #[cfg(target_os = "linux")]
-    inner: linux::LinuxPlatformHost,
+    inner: Option<linux::LinuxPlatformHost>,
 }
 
 impl PlatformHost {
+    /// No-op host used in headless `--screenshot-dir` capture mode so tray icons,
+    /// D-Bus services, and taskbar hooks are not touched.
+    pub fn noop() -> Self {
+        Self {
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            inner: None,
+        }
+    }
+
     pub fn start(
         initial: NativeHostState,
         event_tx: async_channel::Sender<PlatformEvent>,
@@ -192,19 +202,19 @@ impl PlatformHost {
         #[cfg(target_os = "windows")]
         {
             let inner = windows::WindowsPlatformHost::start(initial, event_tx)?;
-            Ok(Self { inner })
+            Ok(Self { inner: Some(inner) })
         }
 
         #[cfg(target_os = "macos")]
         {
             let inner = macos::MacPlatformHost::start(initial, event_tx)?;
-            Ok(Self { inner })
+            Ok(Self { inner: Some(inner) })
         }
 
         #[cfg(target_os = "linux")]
         {
             let inner = linux::LinuxPlatformHost::start(initial, event_tx)?;
-            Ok(Self { inner })
+            Ok(Self { inner: Some(inner) })
         }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -216,7 +226,9 @@ impl PlatformHost {
 
     pub fn update_state(&self, state: NativeHostState) {
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-        self.inner.update_state(state);
+        if let Some(ref inner) = self.inner {
+            inner.update_state(state);
+        }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         let _ = state;
@@ -224,7 +236,9 @@ impl PlatformHost {
 
     pub fn show_context_menu_at(&self, x: i32, y: i32, anchor: PanelAnchor) {
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-        self.inner.show_context_menu_at(x, y, anchor);
+        if let Some(ref inner) = self.inner {
+            inner.show_context_menu_at(x, y, anchor);
+        }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         let _ = (x, y, anchor);
@@ -232,7 +246,9 @@ impl PlatformHost {
 
     pub fn show_notification(&self, title: String, body: String, severity: NotificationSeverity) {
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-        self.inner.show_notification(title, body, severity);
+        if let Some(ref inner) = self.inner {
+            inner.show_notification(title, body, severity);
+        }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         let _ = (title, body, severity);
@@ -240,7 +256,9 @@ impl PlatformHost {
 
     pub fn shutdown(&self) {
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-        self.inner.shutdown();
+        if let Some(ref inner) = self.inner {
+            inner.shutdown();
+        }
     }
 }
 
@@ -495,5 +513,55 @@ pub fn pick_folder_dialog(title: &str) -> Option<PathBuf> {
     {
         let _ = title;
         None
+    }
+}
+
+/// Captures a live OS window via the native platform screenshot path (Win32 `PrintWindow`,
+/// macOS own-process `NSView` bitmap snapshot, or Linux `x11rb::get_image`).
+pub fn capture_native_window_png(
+    raw: raw_window_handle::RawWindowHandle,
+    path: &Path,
+) -> anyhow::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::window_ext::capture_window_png(raw, path)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::panel_ext::capture_window_png(raw, path)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::window_ext::capture_x11_window_png(raw, path)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (raw, path);
+        anyhow::bail!("native window capture unsupported on this OS")
+    }
+}
+
+/// Exports the platform's native top/bottom bar widget directly from its offscreen vector
+/// renderer (`taskbar_dock_{dark,light}.png` on Windows, `menubar_{dark,light}.png` on macOS).
+/// Returns `Ok(true)` if an image was exported, or `Ok(false)` on platforms without a native bar bitmap.
+pub fn export_native_bar_png(
+    path: &Path,
+    metrics: &TaskbarMetrics,
+    is_light: bool,
+) -> anyhow::Result<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::taskbar_dock::export_taskbar_dock_png(path, metrics, is_light)?;
+        Ok(true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::status_bar::export_menu_bar_png(path, metrics, is_light)?;
+        Ok(true)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (path, metrics, is_light);
+        Ok(false)
     }
 }

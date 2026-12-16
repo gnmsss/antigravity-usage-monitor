@@ -24,12 +24,14 @@ pub enum SettingsTab {
 
 pub struct SettingsWindowView {
     state: Entity<AppState>,
+    last_titlebar_dark: Option<bool>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsWindowView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        apply_dark_titlebar(window);
+        let dark_mode = !matches!(state.read(cx).prefs.theme, ThemePreference::Light);
+        apply_titlebar_theme(window, dark_mode);
 
         let sub = cx.observe(&state, |_, _, cx| {
             cx.notify();
@@ -46,12 +48,13 @@ impl SettingsWindowView {
 
         Self {
             state,
+            last_titlebar_dark: Some(dark_mode),
             _subscriptions: vec![sub],
         }
     }
 }
 
-fn apply_dark_titlebar(window: &Window) {
+fn apply_titlebar_theme(window: &Window, dark_mode: bool) {
     #[cfg(target_os = "windows")]
     {
         use platform::windows::window_ext::{
@@ -65,7 +68,7 @@ fn apply_dark_titlebar(window: &Window) {
         let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
             return;
         };
-        set_immersive_dark_titlebar(hwnd, true);
+        set_immersive_dark_titlebar(hwnd, dark_mode);
         set_window_app_icon(hwnd);
     }
 
@@ -73,19 +76,30 @@ fn apply_dark_titlebar(window: &Window) {
     {
         use raw_window_handle::HasWindowHandle;
         if let Ok(handle) = HasWindowHandle::window_handle(window) {
-            platform::macos::panel_ext::set_window_dark_appearance(handle.as_raw(), true);
+            platform::macos::panel_ext::set_window_dark_appearance(handle.as_raw(), dark_mode);
         }
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let _ = window;
+    let _ = (window, dark_mode);
 }
 
 impl Render for SettingsWindowView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.state.read(cx);
         let tab = app.settings_tab;
         let prefs = app.prefs.clone();
+        let is_light = match prefs.theme {
+            ThemePreference::Light => true,
+            ThemePreference::Dark => false,
+            ThemePreference::System => platform::is_system_light_app_theme(),
+        };
+        let dark_mode = !is_light;
+        if self.last_titlebar_dark != Some(dark_mode) {
+            self.last_titlebar_dark = Some(dark_mode);
+            apply_titlebar_theme(window, dark_mode);
+        }
+        Palette::set_light_mode(is_light);
         let snapshot = app.snapshot.clone();
         let bridge_status = app.bridge_status.clone();
         let agy_path = app.agy_binary_path.clone();
@@ -115,7 +129,7 @@ impl Render for SettingsWindowView {
         div()
             .id("settings-window-root")
             .size_full()
-            .bg(hex(0x11131A, 1.0))
+            .bg(Palette::settings_bg())
             .text_color(Palette::text())
             .font_family(platform::ui_font_family())
             .flex()
@@ -303,15 +317,25 @@ impl SettingsWindowView {
 
         if metrics.columns.len() == 1 {
             let only = &metrics.columns[0];
+            let val_hex = if Palette::is_light() {
+                only.light_hex
+            } else {
+                only.dark_hex
+            };
             live_cluster = live_cluster.child(
                 div()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hex(only.dark_hex, 1.0))
+                    .text_color(hex(val_hex, 1.0))
                     .child(only.value.clone()),
             );
         } else {
             for col in &metrics.columns {
+                let val_hex = if Palette::is_light() {
+                    col.light_hex
+                } else {
+                    col.dark_hex
+                };
                 live_cluster = live_cluster.child(
                     div()
                         .flex()
@@ -331,7 +355,7 @@ impl SettingsWindowView {
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .line_height(px(13.0))
-                                .text_color(hex(col.dark_hex, 1.0))
+                                .text_color(hex(val_hex, 1.0))
                                 .child(col.value.clone()),
                         ),
                 );
@@ -342,9 +366,9 @@ impl SettingsWindowView {
             .px(px(14.0))
             .py(px(10.0))
             .rounded(px(10.0))
-            .bg(hex(0x0D1017, 1.0))
+            .bg(Palette::sub_surface())
             .border_1()
-            .border_color(rgba(0xFFFFFF12))
+            .border_color(Palette::card_border())
             .flex()
             .items_center()
             .justify_between()
@@ -388,9 +412,9 @@ impl SettingsWindowView {
         let pills_strip = div()
             .py(px(6.0))
             .rounded(px(9.0))
-            .bg(hex(0x0D1017, 1.0))
+            .bg(Palette::sub_surface())
             .border_1()
-            .border_color(rgba(0xFFFFFF12))
+            .border_color(Palette::card_border())
             .flex()
             .items_center()
             .child(metric_toggle_pill(
@@ -462,7 +486,7 @@ impl SettingsWindowView {
                 "TODAY",
                 &preview.today,
                 prefs.show_today_cost_in_bar,
-                0xECECEC,
+                if Palette::is_light() { 0x1A1D24 } else { 0xECECEC },
                 move |cx| {
                     st_today.update(cx, |s, cx| {
                         s.prefs.show_today_cost_in_bar = !s.prefs.show_today_cost_in_bar;
@@ -1539,9 +1563,9 @@ fn metric_toggle_pill(
         .rounded(px(6.0))
         .cursor_pointer()
         .bg(if is_on {
-            rgba(0xFFFFFF10)
+            Palette::control_surface()
         } else {
-            rgba(0x00000000)
+            rgba(0x00000000).into()
         })
         .hover(|s| s.bg(Palette::hover_surface()))
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -1559,7 +1583,7 @@ fn metric_toggle_pill(
                 .text_color(if is_on {
                     Palette::secondary()
                 } else {
-                    rgba(0xFFFFFF36).into()
+                    Palette::tertiary()
                 })
                 .child(label),
         )
@@ -1666,9 +1690,9 @@ fn section_card(title: &'static str) -> gpui::Div {
     div()
         .p(px(14.0))
         .rounded(px(10.0))
-        .bg(hex(0x181B24, 1.0))
+        .bg(Palette::card_bg())
         .border_1()
-        .border_color(rgba(0xFFFFFF12))
+        .border_color(Palette::card_border())
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -1743,15 +1767,15 @@ fn action_pill(
         .rounded(px(6.0))
         .cursor_pointer()
         .bg(if active {
-            hex(0x4F8CFF, 0.24)
+            Palette::accent_pill_bg()
         } else {
             Palette::control_surface()
         })
         .border_1()
         .border_color(if active {
-            hex(0x4F8CFF, 0.55)
+            Palette::accent_pill_border()
         } else {
-            rgba(0xFFFFFF18).into()
+            Palette::card_border()
         })
         .hover(|s| s.bg(Palette::control_selected()))
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -1760,7 +1784,7 @@ fn action_pill(
         .text_size(px(11.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if active {
-            hex(0xC2DCFF, 1.0)
+            Palette::accent_pill_text()
         } else {
             Palette::secondary()
         })

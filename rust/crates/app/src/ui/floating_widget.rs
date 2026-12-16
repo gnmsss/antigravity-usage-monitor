@@ -632,6 +632,7 @@ impl FloatingWidgetView {
 
 impl Render for FloatingWidgetView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        Palette::set_light_mode(false);
         let app_state = self.state.read(cx);
         let metrics = app_state
             .snapshot

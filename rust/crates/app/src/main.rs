@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod screenshot_mode;
 mod state;
 mod theme;
 mod ui;
@@ -16,9 +17,12 @@ use gpui_platform::application;
 use platform::{NativeHostState, PanelAnchor, PlatformEvent, PlatformHost, SingleInstanceGuard};
 use usage_core::{
     CHAIN_FROM_META_FLAG, EngineOptions, FloatingWidgetMode, MonitorSnapshot, PathResolverOptions,
-    PreferencesStore, STATUSLINE_BRIDGE_FLAG, SilentSyncOutcome, UsageMonitorEngine,
-    default_cli_config_dir, resolve_paths, run_statusline_bridge, to_monitor_snapshot,
+    PreferencesStore, STATUSLINE_BRIDGE_FLAG, SilentSyncOutcome, ThemePreference,
+    UsageMonitorEngine, default_cli_config_dir, resolve_paths, run_statusline_bridge,
+    to_monitor_snapshot,
 };
+
+use crate::screenshot_mode::{ScreenshotConfig, run_screenshot_session};
 
 use crate::state::{
     AppState, handle_platform_event, open_dashboard_window, open_floating_window,
@@ -174,7 +178,14 @@ fn main() {
         return;
     }
 
-    let demo_mode = args.iter().any(|a| a == "--demo");
+    let screenshot_dir = arg_value(&args, "--screenshot-dir").map(PathBuf::from);
+    let theme_override = arg_value(&args, "--theme").and_then(|v| match v.to_ascii_lowercase().as_str() {
+        "dark" => Some(ThemePreference::Dark),
+        "light" => Some(ThemePreference::Light),
+        "system" => Some(ThemePreference::System),
+        _ => None,
+    });
+    let demo_mode = args.iter().any(|a| a == "--demo") || screenshot_dir.is_some();
     let open_panel_on_start = args.iter().any(|a| a == "--open-panel");
     let open_dashboard_on_start = args.iter().any(|a| a == "--open-dashboard");
     let open_settings_on_start = args.iter().any(|a| a == "--open-settings");
@@ -188,6 +199,28 @@ fn main() {
         .find(|pair| pair[0] == "--smoke-seconds")
         .and_then(|pair| pair[1].parse::<u64>().ok());
     let engine_options = build_cli_engine_options(&args);
+
+    // 5. Headless / in-process visual screenshot capture mode (`--screenshot-dir <dir>`).
+    if let Some(out_dir) = screenshot_dir {
+        let themes = match theme_override {
+            Some(ThemePreference::Dark) => vec![ThemePreference::Dark],
+            Some(ThemePreference::Light) => vec![ThemePreference::Light],
+            _ => vec![ThemePreference::Dark, ThemePreference::Light],
+        };
+        let mut prefs = usage_core::AppPreferences::default();
+        prefs.floating_widget_enabled = platform::desktop_capabilities().supports_floating_widget;
+        let snapshot = MonitorSnapshot::demo_poc(0);
+        let cfg = ScreenshotConfig { out_dir, themes };
+
+        application()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(move |cx: &mut App| {
+                #[cfg(target_os = "macos")]
+                cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+                run_screenshot_session(cfg, prefs, snapshot, cx);
+            });
+        return;
+    }
 
     // Single-instance guard for interactive GUI launches (skip in bounded smoke tests).
     let _single_instance = if smoke_seconds.is_none() {
@@ -220,6 +253,9 @@ fn main() {
     initial_prefs.launch_at_login = platform::is_autostart_enabled();
     if start_as_ball {
         initial_prefs.floating_mode = FloatingWidgetMode::Ball;
+    }
+    if let Some(theme) = theme_override {
+        initial_prefs.theme = theme;
     }
 
     application()

@@ -12,10 +12,11 @@ use objc2_app_kit::{
     NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSView,
     NSWorkspace,
 };
-use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGGradient,
-    CGGradientDrawingOptions, CGImageAlphaInfo,
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow,
+    CGBitmapContextGetData, CGBitmapContextGetHeight, CGBitmapContextGetWidth, CGColorSpace,
+    CGContext, CGGradient, CGGradientDrawingOptions, CGImageAlphaInfo,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary,
@@ -461,13 +462,13 @@ fn make_attr_string(text: &str, font: &NSFont, color: &NSColor) -> Retained<NSAt
 /// 1:1 Retina (`@2x`) vector port of `Sources/AntigravityUsageMonitor/MenuBarRenderer.swift`:
 /// 4-point Antigravity star (30° tilt + sync spin), nonlinear breathing dot + active agent count,
 /// and dark/light menu-bar adaptive single-row or multi-column dual-row typography.
-fn render_menu_bar_image(
+fn render_menu_bar_context(
     metrics: &TaskbarMetrics,
     spin_angle_rad: f64,
     running_agent_count: u32,
     breathing_phase: f64,
     is_dark_menu_bar: bool,
-) -> Option<Retained<NSImage>> {
+) -> Option<(CFRetained<CGContext>, CGFloat, CGFloat)> {
     let height: CGFloat = 22.0;
     let icon_size: CGFloat = 15.0;
     let left_pad: CGFloat = 4.0;
@@ -675,6 +676,23 @@ fn render_menu_bar_image(
     ns_ctx.flushGraphics();
     NSGraphicsContext::setCurrentContext(prev_ns_ctx.as_deref());
 
+    Some((cg_ctx, total_width, height))
+}
+
+fn render_menu_bar_image(
+    metrics: &TaskbarMetrics,
+    spin_angle_rad: f64,
+    running_agent_count: u32,
+    breathing_phase: f64,
+    is_dark_menu_bar: bool,
+) -> Option<Retained<NSImage>> {
+    let (cg_ctx, total_width, height) = render_menu_bar_context(
+        metrics,
+        spin_angle_rad,
+        running_agent_count,
+        breathing_phase,
+        is_dark_menu_bar,
+    )?;
     let cg_image = CGBitmapContextCreateImage(Some(&cg_ctx))?;
     let image = NSImage::initWithCGImage_size(
         NSImage::alloc(),
@@ -683,6 +701,61 @@ fn render_menu_bar_image(
     );
     image.setTemplate(false);
     Some(image)
+}
+
+/// Renders the exact 2x Retina macOS menu bar bitmap directly from the offscreen `CGBitmapContext`
+/// (bypassing macOS TCC Screen Recording permissions) and writes a padded menu-bar preview PNG.
+pub fn export_menu_bar_png(
+    path: &std::path::Path,
+    metrics: &TaskbarMetrics,
+    is_light_menu_bar: bool,
+) -> anyhow::Result<()> {
+    let active_agents = if metrics.show_running_agents {
+        metrics.running_agents
+    } else {
+        0
+    };
+    let (cg_ctx, _w_pt, _h_pt) = render_menu_bar_context(
+        metrics,
+        0.0,
+        active_agents,
+        std::f64::consts::PI,
+        !is_light_menu_bar,
+    )
+    .ok_or_else(|| anyhow::anyhow!("failed to render macOS menu bar offscreen bitmap"))?;
+
+    let px_w = CGBitmapContextGetWidth(Some(&cg_ctx));
+    let px_h = CGBitmapContextGetHeight(Some(&cg_ctx));
+    let stride = CGBitmapContextGetBytesPerRow(Some(&cg_ctx));
+    let data_ptr = CGBitmapContextGetData(Some(&cg_ctx)) as *const u8;
+    anyhow::ensure!(
+        !data_ptr.is_null() && px_w > 0 && px_h > 0 && stride >= px_w * 4,
+        "invalid CGBitmapContext dimensions ({px_w}x{px_h}, stride={stride})"
+    );
+
+    let mut premul_rgba = vec![0u8; px_w * px_h * 4];
+    unsafe {
+        for y in 0..px_h {
+            let src_row = std::slice::from_raw_parts(data_ptr.add(y * stride), px_w * 4);
+            let dst_off = y * px_w * 4;
+            premul_rgba[dst_off..dst_off + px_w * 4].copy_from_slice(src_row);
+        }
+    }
+
+    let bg_rgb = if is_light_menu_bar {
+        (0xEC, 0xEE, 0xF2)
+    } else {
+        (0x1E, 0x20, 0x28)
+    };
+    let (out_w, out_h, out_rgba) = crate::screenshot::composite_premultiplied_rgba_on_backdrop(
+        &premul_rgba,
+        px_w as u32,
+        px_h as u32,
+        28,
+        6,
+        bg_rgb,
+    );
+    crate::screenshot::write_rgba_png(path, out_w, out_h, &out_rgba)
 }
 
 fn draw_breathing_dot(

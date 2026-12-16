@@ -18,8 +18,8 @@ use crate::theme::{Palette, hex};
 use crate::ui::star_icon::{four_point_star, sparkline_canvas, speed_dot_chart_canvas};
 
 pub const PANEL_WIDTH_DIP: f32 = 356.0;
-pub const PANEL_HEIGHT_DIP: f32 = 668.0;
-pub const PANEL_EXPANDED_HEIGHT_DIP: f32 = 838.0;
+pub const PANEL_HEIGHT_DIP: f32 = 680.0;
+pub const PANEL_EXPANDED_HEIGHT_DIP: f32 = 848.0;
 
 pub struct MainPanelView {
     state: Entity<AppState>,
@@ -54,6 +54,9 @@ impl MainPanelView {
 
         let state_for_blur = state.clone();
         let activation_sub = cx.observe_window_activation(window, move |this, window, cx| {
+            if state_for_blur.read(cx).screenshot_mode {
+                return;
+            }
             let active = window.is_window_active();
             if active {
                 this.was_active = true;
@@ -182,6 +185,12 @@ impl Render for MainPanelView {
         let live_processes = app_state.live_processes.clone();
         let terminating_pids = app_state.terminating_pids.clone();
         let prefs = app_state.prefs.clone();
+        let is_light = match prefs.theme {
+            usage_core::ThemePreference::Light => true,
+            usage_core::ThemePreference::Dark => false,
+            usage_core::ThemePreference::System => platform::is_system_light_app_theme(),
+        };
+        Palette::set_light_mode(is_light);
         let period = app_state.selected_period;
         let proc_expanded = app_state.is_processes_expanded();
         let is_refreshing = app_state.is_refreshing;
@@ -374,9 +383,9 @@ impl MainPanelView {
                                     .px(px(5.5))
                                     .py(px(1.5))
                                     .rounded(px(4.0))
-                                    .bg(hex(0x4F8CFF, 0.16))
+                                    .bg(Palette::accent_pill_bg())
                                     .text_size(px(9.5))
-                                    .text_color(hex(0x9BC6FF, 1.0))
+                                    .text_color(Palette::accent_pill_text())
                                     .child(format!("+{lbl}")),
                             )
                         })
@@ -396,15 +405,15 @@ impl MainPanelView {
                                 .rounded_full()
                                 .cursor_pointer()
                                 .bg(if floating_enabled {
-                                    hex(0x4F8CFF, 0.22)
+                                    Palette::accent_pill_bg()
                                 } else {
                                     Palette::control_surface()
                                 })
                                 .border_1()
                                 .border_color(if floating_enabled {
-                                    hex(0x4F8CFF, 0.50)
+                                    Palette::accent_pill_border()
                                 } else {
-                                    rgba(0xFFFFFF16).into()
+                                    Palette::card_border()
                                 })
                                 .hover(|s| s.bg(Palette::control_selected()))
                                 .on_mouse_down(MouseButton::Left, on_toggle_floating)
@@ -415,7 +424,7 @@ impl MainPanelView {
                                 .text_size(px(9.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if floating_enabled {
-                                    hex(0xC2DCFF, 1.0)
+                                    Palette::accent_pill_text()
                                 } else {
                                     Palette::tertiary()
                                 })
@@ -558,7 +567,7 @@ impl MainPanelView {
                                         });
                                     })
                                     .text_size(px(10.0))
-                                    .text_color(hex(0xC2DCFF, 1.0))
+                                    .text_color(Palette::accent_pill_text())
                                     .child("查看"),
                             )
                             .child(
@@ -652,7 +661,7 @@ impl MainPanelView {
                             .px(px(7.0))
                             .py(px(2.0))
                             .rounded_full()
-                            .bg(hex(0x4F8CFF, 0.16))
+                            .bg(Palette::accent_pill_bg())
                             .child(
                                 div()
                                     .w(px(6.0))
@@ -664,7 +673,7 @@ impl MainPanelView {
                                 div()
                                     .text_size(px(11.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(hex(0x8EC0FF, 1.0))
+                                    .text_color(Palette::accent_pill_text())
                                     .child(format!("{running_count} 运行中")),
                             )
                             .into_any_element()
@@ -1062,7 +1071,7 @@ impl MainPanelView {
                     .rounded(px(8.0))
                     .bg(Palette::control_surface())
                     .border_1()
-                    .border_color(rgba(0xFFFFFF12))
+                    .border_color(Palette::card_border())
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
@@ -1097,16 +1106,16 @@ impl MainPanelView {
                                     .py(px(3.5))
                                     .rounded(px(5.5))
                                     .cursor_pointer()
-                                    .bg(hex(0x4F8CFF, 0.24))
+                                    .bg(Palette::accent_pill_bg())
                                     .border_1()
-                                    .border_color(hex(0x4F8CFF, 0.55))
+                                    .border_color(Palette::accent_pill_border())
                                     .hover(|s| s.bg(hex(0x4F8CFF, 0.36)))
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                         st_sync.update(cx, |s, cx| s.trigger_official_quota_sync(cx));
                                     })
                                     .text_size(px(10.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(hex(0xC2DCFF, 1.0))
+                                    .text_color(Palette::accent_pill_text())
                                     .child(if is_syncing { "同步中..." } else { "立即无感同步" }),
                             )
                             .child(
@@ -1118,7 +1127,7 @@ impl MainPanelView {
                                     .cursor_pointer()
                                     .bg(Palette::control_surface())
                                     .border_1()
-                                    .border_color(rgba(0xFFFFFF18))
+                                    .border_color(Palette::card_border())
                                     .hover(|s| s.bg(Palette::control_selected()))
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                         st_bridge.update(cx, |s, cx| s.install_statusline_bridge(cx));
@@ -1446,7 +1455,7 @@ impl MainPanelView {
             let color = if idx == last_idx {
                 Palette::accent()
             } else {
-                rgba(0xFFFFFF45).into()
+                Palette::bar_muted()
             };
             mini_bars = mini_bars.child(
                 div()
@@ -1645,7 +1654,7 @@ impl MainPanelView {
                                     .w(px(cache_bar_w))
                                     .h_full()
                                     .rounded_full()
-                                    .bg(rgba(0xFFFFFF99)),
+                                    .bg(Palette::cache_bar()),
                             ),
                     ),
             );
@@ -1682,7 +1691,7 @@ impl MainPanelView {
                                             .rounded(px(3.5))
                                             .bg(hex(0xA855F7, 0.16))
                                             .text_size(px(9.0))
-                                            .text_color(hex(0xD8B4FE, 0.95))
+                                            .text_color(Palette::thinking_tag_text())
                                             .child(format!("思 {}%", (tf * 100.0).round() as u32)),
                                     )
                                 })
@@ -1693,9 +1702,9 @@ impl MainPanelView {
                                             .px(px(4.0))
                                             .py(px(0.5))
                                             .rounded(px(3.5))
-                                            .bg(hex(0x4F8CFF, 0.15))
+                                            .bg(Palette::accent_pill_bg())
                                             .text_size(px(9.0))
-                                            .text_color(hex(0x9BC6FF, 0.95))
+                                            .text_color(Palette::accent_pill_text())
                                             .child(tag),
                                     )
                                 }),

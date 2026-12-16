@@ -112,7 +112,7 @@ jobs:
             os: windows-latest
             platform: windows
           - label: macOS arm64
-            os: macos-latest
+            os: macos-15
             platform: macos
           - label: Linux x64
             os: ubuntu-latest
@@ -122,7 +122,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Linux GPUI & X11/Wayland build dependencies
+      - name: Install Linux GPUI, X11/Wayland & headless screenshot dependencies
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
@@ -140,7 +140,11 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             libxkbcommon-dev \
-            libxkbcommon-x11-dev
+            libxkbcommon-x11-dev \
+            xvfb \
+            openbox \
+            mesa-vulkan-drivers \
+            fonts-wqy-zenhei
 
       - name: Setup Rust toolchain (1.100.1)
         uses: dtolnay/rust-toolchain@master
@@ -182,6 +186,50 @@ jobs:
           assert data.get("hasOfficialQuota") is True, data
           assert isinstance(data.get("columns"), list) and len(data["columns"]) > 0, data
           ' "$JSON_OUT"
+
+      - name: Capture visual screenshots (Windows)
+        if: matrix.platform == 'windows'
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          .\rust\target\release\antigravity-usage-monitor.exe --demo --screenshot-dir rust\screenshots
+          if (Test-Path rust\screenshots) {
+            Get-ChildItem rust\screenshots | Format-Table Name, Length -AutoSize
+          }
+
+      - name: Capture visual screenshots (macOS)
+        if: matrix.platform == 'macos'
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          ./rust/target/release/antigravity-usage-monitor --demo --screenshot-dir rust/screenshots
+          ls -lh rust/screenshots || true
+
+      - name: Capture visual screenshots (Linux Xvfb + Lavapipe)
+        if: matrix.platform == 'linux'
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          xvfb-run -a -s "-screen 0 1600x1000x24 +extension RANDR +render" bash -c '
+            set -euo pipefail
+            openbox >/dev/null 2>&1 &
+            WM_PID=$!
+            trap "kill $WM_PID 2>/dev/null || true" EXIT
+            sleep 0.6
+            XDG_SESSION_TYPE=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+              ./rust/target/release/antigravity-usage-monitor --demo --screenshot-dir rust/screenshots
+          '
+          ls -lh rust/screenshots || true
+
+      - name: Upload visual screenshot artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-${{ matrix.platform }}
+          path: rust/screenshots/**
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Package Windows portable archive
         if: matrix.platform == 'windows'

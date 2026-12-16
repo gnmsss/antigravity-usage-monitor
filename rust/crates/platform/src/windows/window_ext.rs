@@ -8,6 +8,11 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     DWMWCP_ROUND, DwmSetWindowAttribute,
 };
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
+};
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
@@ -19,7 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, AppendMenuW, BringWindowToTop, CreatePopupMenu, DestroyMenu,
     GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR,
-    LoadImageW, MA_NOACTIVATE, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SW_HIDE, SW_SHOW,
+    LoadImageW, MA_NOACTIVATE, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    PW_RENDERFULLCONTENT, SW_HIDE, SW_SHOW,
     SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
@@ -492,4 +498,69 @@ pub fn show_native_context_menu(
             _ => None,
         }
     }
+}
+
+/// Captures a live Win32 window via `PrintWindow(PW_RENDERFULLCONTENT)` into a PNG file.
+pub fn capture_window_png(raw: RawWindowHandle, path: &std::path::Path) -> anyhow::Result<()> {
+    let Some(hwnd) = hwnd_from_raw(raw) else {
+        anyhow::bail!("raw window handle is not a Win32 HWND");
+    };
+    let Some(rect) = get_window_rect(hwnd) else {
+        anyhow::bail!("GetWindowRect failed");
+    };
+    let width = rect.width().max(1);
+    let height = rect.height().max(1);
+
+    let bgra = unsafe {
+        let screen_dc = GetDC(None);
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        if mem_dc.is_invalid() {
+            let _ = ReleaseDC(None, screen_dc);
+            anyhow::bail!("CreateCompatibleDC failed");
+        }
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let hbitmap = match CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+        {
+            Ok(bmp) if !bits.is_null() => bmp,
+            _ => {
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(None, screen_dc);
+                anyhow::bail!("CreateDIBSection failed");
+            }
+        };
+
+        let byte_len = (width as usize) * (height as usize) * 4;
+        std::ptr::write_bytes(bits as *mut u8, 0, byte_len);
+
+        let old_obj = SelectObject(mem_dc, hbitmap.into());
+        let ok = PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
+        let pixels = std::slice::from_raw_parts(bits as *const u8, byte_len).to_vec();
+
+        let _ = SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(hbitmap.into());
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(None, screen_dc);
+
+        if !ok {
+            anyhow::bail!("PrintWindow(PW_RENDERFULLCONTENT) returned false");
+        }
+        pixels
+    };
+
+    let rgba = crate::screenshot::bgra_window_pixels_to_rgba(&bgra, true);
+    crate::screenshot::write_rgba_png(path, width as u32, height as u32, &rgba)
 }

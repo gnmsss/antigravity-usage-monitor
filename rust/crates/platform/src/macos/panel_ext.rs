@@ -1,3 +1,5 @@
+use std::ptr::NonNull;
+
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
@@ -5,7 +7,11 @@ use objc2_app_kit::{
     NSApplication, NSColor, NSEvent, NSFloatingWindowLevel, NSScreen, NSStatusWindowLevel, NSView,
     NSWindow, NSWindowCollectionBehavior,
 };
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGBitmapContextGetBytesPerRow, CGBitmapContextGetData, CGColorSpace,
+    CGContext, CGImage, CGImageAlphaInfo,
+};
 use objc2_foundation::{NSString, NSUserDefaults};
 use raw_window_handle::RawWindowHandle;
 
@@ -244,4 +250,148 @@ pub fn set_window_dark_appearance(raw: RawWindowHandle, dark_mode: bool) {
     if let Some(app) = NSAppearance::appearanceNamed(name) {
         win.setAppearance(Some(&app));
     }
+}
+
+/// Captures an own-process macOS `NSWindow` snapshot without requiring Screen Recording TCC:
+/// first uses same-process `CGWindowListCreateImage(kCGWindowListOptionIncludingWindow, win_id)`
+/// (captures Metal `CAMetalLayer` GPUI content directly), with `NSView::bitmapImageRepForCachingDisplayInRect`
+/// as fallback.
+pub fn capture_window_png(raw: RawWindowHandle, path: &std::path::Path) -> anyhow::Result<()> {
+    let view = match raw {
+        RawWindowHandle::AppKit(handle) => {
+            let ptr = handle.ns_view.as_ptr().cast::<NSView>();
+            unsafe { ptr.as_ref() }
+        }
+        _ => None,
+    }
+    .ok_or_else(|| anyhow::anyhow!("raw window handle is not AppKit NSView"))?;
+
+    if let Some(win) = view.window() {
+        let win_num = win.windowNumber();
+        if win_num > 0 {
+            if let Ok(()) = capture_own_window_cgimage(win_num as u32, path) {
+                return Ok(());
+            }
+        }
+    }
+
+    let bounds = view.bounds();
+    let rep = view
+        .bitmapImageRepForCachingDisplayInRect(bounds)
+        .ok_or_else(|| anyhow::anyhow!("bitmapImageRepForCachingDisplayInRect returned nil"))?;
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+
+    let w = rep.pixelsWide().max(0) as usize;
+    let h = rep.pixelsHigh().max(0) as usize;
+    let stride = rep.bytesPerRow().max(0) as usize;
+    let spp = rep.samplesPerPixel().max(0) as usize;
+    let data_ptr = rep.bitmapData();
+    anyhow::ensure!(
+        !data_ptr.is_null() && w > 0 && h > 0 && (spp == 3 || spp == 4),
+        "unexpected NSBitmapImageRep format ({w}x{h}, spp={spp})"
+    );
+
+    let mut rgba = vec![0u8; w * h * 4];
+    unsafe {
+        for y in 0..h {
+            let row = std::slice::from_raw_parts(data_ptr.add(y * stride), w * spp);
+            for x in 0..w {
+                let d = (y * w + x) * 4;
+                let s = x * spp;
+                rgba[d] = row[s];
+                rgba[d + 1] = row[s + 1];
+                rgba[d + 2] = row[s + 2];
+                rgba[d + 3] = if spp == 4 { row[s + 3] } else { 255 };
+            }
+        }
+    }
+    crate::screenshot::write_rgba_png(path, w as u32, h as u32, &rgba)
+}
+
+fn capture_own_window_cgimage(window_id: u32, path: &std::path::Path) -> anyhow::Result<()> {
+    unsafe extern "C" {
+        fn CGWindowListCreateImage(
+            screen_bounds: CGRect,
+            list_option: u32,
+            window_id: u32,
+            image_option: u32,
+        ) -> Option<NonNull<CGImage>>;
+    }
+
+    // CGRectNull = origin (Inf, Inf), size (0, 0)
+    let rect_null = CGRect::new(
+        CGPoint::new(f64::INFINITY, f64::INFINITY),
+        CGSize::new(0.0, 0.0),
+    );
+    const K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW: u32 = 1 << 3;
+    const K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING: u32 = 1 << 0;
+    const K_CG_WINDOW_IMAGE_BEST_RESOLUTION: u32 = 1 << 3;
+
+    let raw_img = unsafe {
+        CGWindowListCreateImage(
+            rect_null,
+            K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW,
+            window_id,
+            K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING | K_CG_WINDOW_IMAGE_BEST_RESOLUTION,
+        )
+    }
+    .ok_or_else(|| anyhow::anyhow!("CGWindowListCreateImage returned NULL for window {window_id}"))?;
+    let cg_img = unsafe { CFRetained::from_raw(raw_img) };
+
+    let w = CGImage::width(Some(&cg_img));
+    let h = CGImage::height(Some(&cg_img));
+    anyhow::ensure!(w > 0 && h > 0, "empty CGImage ({w}x{h})");
+
+    let space = CGColorSpace::new_device_rgb()
+        .ok_or_else(|| anyhow::anyhow!("CGColorSpace::new_device_rgb failed"))?;
+    let cg_ctx = unsafe {
+        CGBitmapContextCreate(
+            std::ptr::null_mut(),
+            w,
+            h,
+            8,
+            w * 4,
+            Some(&space),
+            CGImageAlphaInfo::PremultipliedLast.0,
+        )
+    }
+    .ok_or_else(|| anyhow::anyhow!("CGBitmapContextCreate failed"))?;
+
+    CGContext::draw_image(
+        Some(&cg_ctx),
+        CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64)),
+        Some(&cg_img),
+    );
+
+    let stride = CGBitmapContextGetBytesPerRow(Some(&cg_ctx));
+    let data_ptr = CGBitmapContextGetData(Some(&cg_ctx)) as *const u8;
+    anyhow::ensure!(!data_ptr.is_null() && stride >= w * 4, "invalid CGContext buffer");
+
+    let mut rgba = vec![0u8; w * h * 4];
+    unsafe {
+        for y in 0..h {
+            let row = std::slice::from_raw_parts(data_ptr.add(y * stride), w * 4);
+            let dst = y * w * 4;
+            for x in 0..w {
+                let s = x * 4;
+                let a = row[s + 3];
+                if a == 0 {
+                    rgba[dst + s] = 0;
+                    rgba[dst + s + 1] = 0;
+                    rgba[dst + s + 2] = 0;
+                    rgba[dst + s + 3] = 0;
+                } else if a == 255 {
+                    rgba[dst + s..dst + s + 4].copy_from_slice(&row[s..s + 4]);
+                } else {
+                    let af = a as f32 / 255.0;
+                    rgba[dst + s] = ((row[s] as f32) / af).round().clamp(0.0, 255.0) as u8;
+                    rgba[dst + s + 1] = ((row[s + 1] as f32) / af).round().clamp(0.0, 255.0) as u8;
+                    rgba[dst + s + 2] = ((row[s + 2] as f32) / af).round().clamp(0.0, 255.0) as u8;
+                    rgba[dst + s + 3] = a;
+                }
+            }
+        }
+    }
+
+    crate::screenshot::write_rgba_png(path, w as u32, h as u32, &rgba)
 }

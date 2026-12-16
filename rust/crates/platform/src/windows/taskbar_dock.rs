@@ -898,3 +898,103 @@ fn hex_color(hex: u32, a: f32) -> D2D1_COLOR_F {
         a,
     }
 }
+
+/// Renders the exact Direct2D + DirectWrite Windows taskbar dock into an offscreen 2x DPI
+/// DIB section composited over a realistic Windows 11 dark/light taskbar strip, and writes PNG.
+pub fn export_taskbar_dock_png(
+    path: &std::path::Path,
+    metrics: &TaskbarMetrics,
+    is_light: bool,
+) -> anyhow::Result<()> {
+    let mut dock = TaskbarDock::new(HWND::default())?;
+    dock.is_light_taskbar = is_light;
+    dock.hovered = false;
+
+    let dpi: u32 = 192; // Crisp 2x HiDPI rendering
+    let scale = dpi as f32 / 96.0;
+    let w_dip = compute_dock_width_dip(metrics);
+    let h_dip = 40.0f32;
+    let width_px = (w_dip * scale).round().max(16.0) as i32;
+    let height_px = (h_dip * scale).round().max(16.0) as i32;
+
+    let bgra = unsafe {
+        let screen_dc = GetDC(None);
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        if mem_dc.is_invalid() {
+            let _ = ReleaseDC(None, screen_dc);
+            anyhow::bail!("CreateCompatibleDC failed for taskbar dock screenshot");
+        }
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width_px,
+                biHeight: -height_px,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let hbitmap = match CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+        {
+            Ok(bmp) if !bits.is_null() => bmp,
+            _ => {
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(None, screen_dc);
+                anyhow::bail!("CreateDIBSection failed for taskbar dock screenshot");
+            }
+        };
+
+        let byte_len = (width_px as usize) * (height_px as usize) * 4;
+        std::ptr::write_bytes(bits as *mut u8, 0, byte_len);
+
+        let old_obj = SelectObject(mem_dc, hbitmap.into());
+        let bind_rect = RECT {
+            left: 0,
+            top: 0,
+            right: width_px,
+            bottom: height_px,
+        };
+
+        if dock.render_target.BindDC(mem_dc, &bind_rect).is_ok() {
+            dock.render_target.SetDpi(dpi as f32, dpi as f32);
+            dock.render_target.BeginDraw();
+            dock.render_target.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+            dock.draw_contents(w_dip, h_dip, metrics, std::f32::consts::PI);
+            let _ = dock.render_target.EndDraw(None, None);
+        }
+
+        let pixels = std::slice::from_raw_parts(bits as *const u8, byte_len).to_vec();
+
+        let _ = SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(hbitmap.into());
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(None, screen_dc);
+        pixels
+    };
+
+    let premul_rgba = crate::screenshot::bgra_to_rgba(&bgra);
+    let bg_rgb = if is_light {
+        (0xEE, 0xF2, 0xF7)
+    } else {
+        (0x1C, 0x20, 0x29)
+    };
+    let (out_w, out_h, out_rgba) = crate::screenshot::composite_premultiplied_rgba_on_backdrop(
+        &premul_rgba,
+        width_px as u32,
+        height_px as u32,
+        24,
+        8,
+        bg_rgb,
+    );
+    crate::screenshot::write_rgba_png(path, out_w, out_h, &out_rgba)
+}

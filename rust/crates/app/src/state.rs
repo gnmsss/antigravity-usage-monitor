@@ -51,6 +51,7 @@ pub struct AppState {
     pub dashboard_opening: bool,
     pub floating_opening: bool,
     pub settings_opening: bool,
+    pub screenshot_mode: bool,
 }
 
 impl AppState {
@@ -91,6 +92,7 @@ impl AppState {
             dashboard_opening: false,
             floating_opening: false,
             settings_opening: false,
+            screenshot_mode: false,
         }
     }
 

@@ -1,27 +1,133 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use gpui::{Hsla, Rgba, rgba};
 use usage_core::QuotaLevel;
 
-/// Visual design tokens aligned with `Sources/AntigravityUsageMonitor/Theme.swift`.
+static PALETTE_IS_LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Visual design tokens aligned with `Sources/AntigravityUsageMonitor/Theme.swift`,
+/// supporting both dark and light appearance across Panel, Settings, and Floating views.
 pub struct Palette;
 
 impl Palette {
     pub const ACCENT_HEX: u32 = 0x4F8CFF;
 
+    pub fn set_light_mode(is_light: bool) {
+        PALETTE_IS_LIGHT.store(is_light, Ordering::Relaxed);
+    }
+
+    pub fn is_light() -> bool {
+        PALETTE_IS_LIGHT.load(Ordering::Relaxed)
+    }
+
     pub fn accent() -> Hsla {
-        hex(Self::ACCENT_HEX, 1.0)
+        if Self::is_light() {
+            hex(0x2563EB, 1.0)
+        } else {
+            hex(Self::ACCENT_HEX, 1.0)
+        }
     }
 
     pub fn panel_backdrop() -> Hsla {
-        // Translucent deep charcoal glass layered over Windows Acrylic blur.
-        rgba(0x14171FE0).into()
+        if Self::is_light() {
+            // Frosted crisp alabaster glass for Light appearance.
+            rgba(0xF6F8FBF5).into()
+        } else {
+            // Translucent deep charcoal glass layered over Acrylic / Vibrancy.
+            rgba(0x14171FE8).into()
+        }
     }
 
     pub fn panel_border() -> Hsla {
-        rgba(0xFFFFFF1F).into()
+        if Self::is_light() {
+            rgba(0x14151822).into()
+        } else {
+            rgba(0xFFFFFF1F).into()
+        }
+    }
+
+    pub fn settings_bg() -> Hsla {
+        if Self::is_light() {
+            hex(0xF4F6FA, 1.0)
+        } else {
+            hex(0x11131A, 1.0)
+        }
+    }
+
+    pub fn card_bg() -> Hsla {
+        if Self::is_light() {
+            hex(0xFFFFFF, 1.0)
+        } else {
+            hex(0x181B24, 1.0)
+        }
+    }
+
+    pub fn card_border() -> Hsla {
+        if Self::is_light() {
+            rgba(0x1415181A).into()
+        } else {
+            rgba(0xFFFFFF12).into()
+        }
+    }
+
+    pub fn sub_surface() -> Hsla {
+        if Self::is_light() {
+            hex(0xEEF2F7, 1.0)
+        } else {
+            hex(0x0D1017, 1.0)
+        }
+    }
+
+    pub fn accent_pill_bg() -> Hsla {
+        if Self::is_light() {
+            hex(0x2563EB, 0.14)
+        } else {
+            hex(0x4F8CFF, 0.24)
+        }
+    }
+
+    pub fn accent_pill_border() -> Hsla {
+        if Self::is_light() {
+            hex(0x2563EB, 0.42)
+        } else {
+            hex(0x4F8CFF, 0.55)
+        }
+    }
+
+    pub fn accent_pill_text() -> Hsla {
+        if Self::is_light() {
+            hex(0x1D4ED8, 1.0)
+        } else {
+            hex(0xC2DCFF, 1.0)
+        }
+    }
+
+    pub fn thinking_tag_text() -> Hsla {
+        if Self::is_light() {
+            hex(0x6D28D9, 1.0)
+        } else {
+            hex(0xC4B5FD, 1.0)
+        }
+    }
+
+    pub fn bar_muted() -> Hsla {
+        if Self::is_light() {
+            hex(0x141518, 0.22)
+        } else {
+            rgba(0xFFFFFF45).into()
+        }
+    }
+
+    pub fn cache_bar() -> Hsla {
+        if Self::is_light() {
+            hex(0x141518, 0.42)
+        } else {
+            rgba(0xFFFFFF99).into()
+        }
     }
 
     pub fn floating_bg(opacity: f32) -> Hsla {
-        let a = (opacity.clamp(0.55, 1.0) * 230.0).round() as u32;
+        let a = (opacity.clamp(0.55, 1.0) * 234.0).round() as u32;
         rgba((0x161A23 << 8) | a).into()
     }
 
@@ -35,55 +141,107 @@ impl Palette {
     }
 
     pub fn control_surface() -> Hsla {
-        rgba(0xFFFFFF11).into()
+        if Self::is_light() {
+            rgba(0x1415180E).into()
+        } else {
+            rgba(0xFFFFFF11).into()
+        }
     }
 
     pub fn control_selected() -> Hsla {
-        rgba(0xFFFFFF24).into()
+        if Self::is_light() {
+            rgba(0x1415181E).into()
+        } else {
+            rgba(0xFFFFFF24).into()
+        }
     }
 
     pub fn hover_surface() -> Hsla {
-        rgba(0xFFFFFF16).into()
+        if Self::is_light() {
+            rgba(0x14151812).into()
+        } else {
+            rgba(0xFFFFFF16).into()
+        }
     }
 
     pub fn text() -> Hsla {
-        rgba(0xFFFFFFEB).into()
+        if Self::is_light() {
+            hex(0x141518, 1.0)
+        } else {
+            rgba(0xFFFFFFEB).into()
+        }
     }
 
     pub fn secondary() -> Hsla {
-        rgba(0xFFFFFF94).into()
+        if Self::is_light() {
+            hex(0x141518, 0.68)
+        } else {
+            rgba(0xFFFFFF94).into()
+        }
     }
 
     pub fn tertiary() -> Hsla {
-        rgba(0xFFFFFF61).into()
+        if Self::is_light() {
+            hex(0x141518, 0.48)
+        } else {
+            rgba(0xFFFFFF61).into()
+        }
     }
 
     pub fn track() -> Hsla {
-        rgba(0xFFFFFF17).into()
+        if Self::is_light() {
+            rgba(0x14151818).into()
+        } else {
+            rgba(0xFFFFFF17).into()
+        }
     }
 
     pub fn divider() -> Hsla {
-        rgba(0xFFFFFF14).into()
+        if Self::is_light() {
+            rgba(0x14151816).into()
+        } else {
+            rgba(0xFFFFFF14).into()
+        }
     }
 
     pub fn live_green() -> Hsla {
-        hex(0x6CC08B, 1.0)
+        if Self::is_light() {
+            hex(0x15803D, 1.0)
+        } else {
+            hex(0x6CC08B, 1.0)
+        }
     }
 
     pub fn critical() -> Hsla {
-        hex(0xE5584F, 1.0)
+        if Self::is_light() {
+            hex(0xDC2626, 1.0)
+        } else {
+            hex(0xE5584F, 1.0)
+        }
     }
 
     pub fn input_dot() -> Hsla {
-        rgba(0xFFFFFF9E).into()
+        if Self::is_light() {
+            hex(0x141518, 0.65)
+        } else {
+            rgba(0xFFFFFF9E).into()
+        }
     }
 
     pub fn output_dot() -> Hsla {
-        rgba(0xFFFFFF5C).into()
+        if Self::is_light() {
+            hex(0x141518, 0.34)
+        } else {
+            rgba(0xFFFFFF5C).into()
+        }
     }
 
     pub fn quota_level(level: QuotaLevel) -> Hsla {
-        hex(level.dark_rgb_hex(), 1.0)
+        if Self::is_light() {
+            hex(level.light_taskbar_rgb_hex(), 1.0)
+        } else {
+            hex(level.dark_rgb_hex(), 1.0)
+        }
     }
 }
 
@@ -198,27 +356,27 @@ impl DashColors {
                 row_hover_bg: rgba(0xFFFFFF07).into(),
                 row_selected_bg: hex(0x4F8CFF, 0.13),
                 child_row_bg: rgba(0xFFFFFF03).into(),
-                control_bg: Palette::control_surface(),
-                control_selected_bg: Palette::control_selected(),
+                control_bg: rgba(0xFFFFFF11).into(),
+                control_selected_bg: rgba(0xFFFFFF24).into(),
                 control_border: rgba(0xFFFFFF16).into(),
                 input_bg: rgba(0xFFFFFF0A).into(),
-                divider: Palette::divider(),
+                divider: rgba(0xFFFFFF14).into(),
                 divider_subtle: rgba(0xFFFFFF08).into(),
-                track: Palette::track(),
+                track: rgba(0xFFFFFF17).into(),
                 bar_muted: rgba(0xFFFFFF45).into(),
                 cache_bar: rgba(0xFFFFFF99).into(),
-                text: Palette::text(),
-                secondary: Palette::secondary(),
-                tertiary: Palette::tertiary(),
-                input_dot: Palette::input_dot(),
-                output_dot: Palette::output_dot(),
-                accent: Palette::accent(),
-                live_green: Palette::live_green(),
+                text: rgba(0xFFFFFFEB).into(),
+                secondary: rgba(0xFFFFFF94).into(),
+                tertiary: rgba(0xFFFFFF61).into(),
+                input_dot: rgba(0xFFFFFF9E).into(),
+                output_dot: rgba(0xFFFFFF5C).into(),
+                accent: hex(Palette::ACCENT_HEX, 1.0),
+                live_green: hex(0x6CC08B, 1.0),
                 warning: hex(0xE3A24B, 1.0),
                 peak_tick: rgba(0xFFFFFFCC).into(),
                 ctx_input_bar: hex(0xD5DAE3, 0.85),
                 source_desktop_bg: rgba(0xFFFFFF10).into(),
-                source_desktop_fg: Palette::secondary(),
+                source_desktop_fg: rgba(0xFFFFFF94).into(),
                 source_cli_bg: hex(0x4F8CFF, 0.18),
                 source_cli_fg: hex(0x8EC0FF, 1.0),
                 source_ext_bg: hex(0x4F8CFF, 0.14),

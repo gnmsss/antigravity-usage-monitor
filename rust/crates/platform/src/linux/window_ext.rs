@@ -1,7 +1,8 @@
 use raw_window_handle::RawWindowHandle;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ConfigureWindowAux, ConnectionExt, PropMode, Window as XWindow,
+    Atom, AtomEnum, ConfigureWindowAux, ConnectionExt, ImageFormat, PropMode, Visualtype,
+    Window as XWindow,
 };
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 
@@ -329,6 +330,111 @@ pub fn primary_work_area() -> ScreenRect {
         }
     }
     ScreenRect::new(0, 32, 1920, 1080)
+}
+
+fn find_visual_type(
+    screen: &x11rb::protocol::xproto::Screen,
+    visual_id: u32,
+) -> Option<&Visualtype> {
+    for depth in &screen.allowed_depths {
+        for vis in &depth.visuals {
+            if vis.visual_id == visual_id {
+                return Some(vis);
+            }
+        }
+    }
+    None
+}
+
+fn extract_channel(pixel: u32, mask: u32) -> u8 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let max_val = mask >> shift;
+    let v = (pixel & mask) >> shift;
+    if max_val == 255 {
+        v as u8
+    } else if max_val > 0 {
+        ((v as u64 * 255) / (max_val as u64)) as u8
+    } else {
+        0
+    }
+}
+
+/// Captures an X11 window (including under Xvfb + Lavapipe in CI) directly via `GetImage(ZPixmap)`.
+pub fn capture_x11_window_png(
+    raw: RawWindowHandle,
+    path: &std::path::Path,
+) -> anyhow::Result<()> {
+    let win = x11_window_from_raw(raw)
+        .ok_or_else(|| anyhow::anyhow!("raw window handle is not an X11 window"))?;
+    let (conn, screen_num) = x11rb::connect(None)?;
+    let screen = conn
+        .setup()
+        .roots
+        .get(screen_num)
+        .ok_or_else(|| anyhow::anyhow!("missing X11 screen"))?;
+    let root = screen.root;
+
+    let geom = conn.get_geometry(win)?.reply()?;
+    let w = geom.width.max(1);
+    let h = geom.height.max(1);
+
+    let (reply, cap_w, cap_h) = match conn
+        .get_image(ImageFormat::Z_PIXMAP, win, 0, 0, w, h, u32::MAX)?
+        .reply()
+    {
+        Ok(r) => (r, w, h),
+        Err(_) => {
+            let coords = conn.translate_coordinates(win, root, 0, 0)?.reply()?;
+            let rx = coords.dst_x.max(0);
+            let ry = coords.dst_y.max(0);
+            let max_w = screen.width_in_pixels.saturating_sub(rx as u16).max(1);
+            let max_h = screen.height_in_pixels.saturating_sub(ry as u16).max(1);
+            let cw = w.min(max_w);
+            let ch = h.min(max_h);
+            let r = conn
+                .get_image(ImageFormat::Z_PIXMAP, root, rx, ry, cw, ch, u32::MAX)?
+                .reply()?;
+            (r, cw, ch)
+        }
+    };
+
+    let visual = find_visual_type(screen, reply.visual);
+    let (r_mask, g_mask, b_mask) = visual
+        .map(|v| (v.red_mask, v.green_mask, v.blue_mask))
+        .unwrap_or((0x00FF_0000, 0x0000_FF00, 0x0000_00FF));
+
+    let pixel_count = (cap_w as usize) * (cap_h as usize);
+    let mut rgba = vec![0u8; pixel_count * 4];
+    if reply.data.len() >= pixel_count * 4 {
+        for (i, chunk) in reply.data.chunks_exact(4).take(pixel_count).enumerate() {
+            let p = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let off = i * 4;
+            rgba[off] = extract_channel(p, r_mask);
+            rgba[off + 1] = extract_channel(p, g_mask);
+            rgba[off + 2] = extract_channel(p, b_mask);
+            rgba[off + 3] = 255;
+        }
+    } else if reply.data.len() >= pixel_count * 3 {
+        for (i, chunk) in reply.data.chunks_exact(3).take(pixel_count).enumerate() {
+            let off = i * 4;
+            rgba[off] = chunk[2];
+            rgba[off + 1] = chunk[1];
+            rgba[off + 2] = chunk[0];
+            rgba[off + 3] = 255;
+        }
+    } else {
+        anyhow::bail!(
+            "unexpected X11 GetImage buffer size {} for {}x{}",
+            reply.data.len(),
+            cap_w,
+            cap_h
+        );
+    }
+
+    crate::screenshot::write_rgba_png(path, cap_w as u32, cap_h as u32, &rgba)
 }
 
 #[cfg(test)]
