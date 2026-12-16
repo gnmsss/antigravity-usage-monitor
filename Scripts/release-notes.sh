@@ -79,7 +79,7 @@ cat <<NOTES
 
 ### 2. Linux x64（Rust + GPUI 原生客户端）
 
-- **便携归档包 / Tarball**: \`AntigravityUsageMonitor-Rust-v${VERSION}-linux-x64.tar.gz\`
+- **便携归档包 / Tarball**: \`AntigravityUsageMonitor-v${VERSION}-linux-x86_64.tar.gz\`
   - 解压后运行 \`./antigravity-usage-monitor\`（内置桌面 \`.desktop\` 文件、Waybar 配置模板与 KDE Plasma 6 Plasmoid；也支持 \`--bar-json\` 接入自定义状态栏）。
 
 ### 3. macOS 15+（Swift 原版 & Rust 跨平台版）
