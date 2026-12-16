@@ -116,67 +116,7 @@ pub fn compute_panel_origin(
     panel_h: i32,
     margin: i32,
 ) -> (i32, i32) {
-    let min_x = work.left + margin;
-    let max_x = (work.right - panel_w - margin).max(min_x);
-    let min_y = work.top + margin;
-    let max_y = (work.bottom - panel_h - margin).max(min_y);
-
-    match anchor {
-        PanelAnchor::TaskbarDock(rect) => {
-            let preferred_x = rect.center_x() - panel_w / 2;
-            // Place above a bottom taskbar, or below a top taskbar.
-            let preferred_y = if rect.top >= work.bottom - 4 {
-                work.bottom - panel_h - margin
-            } else if rect.bottom <= work.top + 4 {
-                work.top + margin
-            } else {
-                work.bottom - panel_h - margin
-            };
-            (
-                preferred_x.clamp(min_x, max_x),
-                preferred_y.clamp(min_y, max_y),
-            )
-        }
-        PanelAnchor::TrayPoint { x, y } => {
-            let preferred_x = x - panel_w / 2;
-            let preferred_y = if y >= work.center_y() {
-                work.bottom - panel_h - margin
-            } else {
-                work.top + margin
-            };
-            (
-                preferred_x.clamp(min_x, max_x),
-                preferred_y.clamp(min_y, max_y),
-            )
-        }
-        PanelAnchor::FloatingWidget(rect) => {
-            let gap = margin;
-            let space_left = rect.left - gap - work.left;
-            let space_right = work.right - (rect.right + gap);
-
-            let prefer_left = rect.center_x() >= work.center_x();
-            let raw_x = if prefer_left && space_left >= panel_w {
-                rect.left - gap - panel_w
-            } else if !prefer_left && space_right >= panel_w {
-                rect.right + gap
-            } else if space_left >= panel_w {
-                rect.left - gap - panel_w
-            } else if space_right >= panel_w {
-                rect.right + gap
-            } else {
-                rect.center_x() - panel_w / 2
-            };
-
-            // Align top or bottom smoothly depending on vertical position.
-            let raw_y = if rect.center_y() > work.center_y() {
-                rect.bottom - panel_h
-            } else {
-                rect.top
-            };
-
-            (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
-        }
-    }
+    crate::geometry::compute_panel_origin(anchor, work, panel_w, panel_h, margin)
 }
 
 #[cfg(test)]

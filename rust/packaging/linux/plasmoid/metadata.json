@@ -1,0 +1,18 @@
+{
+  "KPackageStructure": "Plasma/Applet",
+  "KPlugin": {
+    "Authors": [
+      {
+        "Name": "Antigravity Usage Monitor Contributors"
+      }
+    ],
+    "Category": "System Information",
+    "Description": "Read-only KDE Plasma taskbar widget displaying live dual-row Antigravity quota and spend metrics",
+    "Icon": "antigravity-usage-monitor",
+    "Id": "com.cassian.antigravity.usagemonitor",
+    "License": "MIT",
+    "Name": "Antigravity Usage Monitor",
+    "Version": "0.7.0"
+  },
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

@@ -14,13 +14,23 @@ license = "MIT"
 [workspace.dependencies]
 anyhow = "1.0"
 async-channel = "2.5"
+block2 = "0.6"
 chrono = { version = "0.4", features = ["clock", "std"] }
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
+libc = "0.2"
 log = "0.4"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+objc2-core-graphics = { version = "0.3.2", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false }
+objc2-user-notifications = { version = "0.3.2", default-features = false }
 raw-window-handle = "0.6.2"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
 windows = "0.62"
+x11rb = "0.13"
+zbus = "6.6"

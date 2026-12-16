@@ -29,7 +29,6 @@ pub struct SettingsWindowView {
 
 impl SettingsWindowView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        #[cfg(target_os = "windows")]
         apply_dark_titlebar(window);
 
         let sub = cx.observe(&state, |_, _, cx| {
@@ -52,21 +51,34 @@ impl SettingsWindowView {
     }
 }
 
-#[cfg(target_os = "windows")]
 fn apply_dark_titlebar(window: &Window) {
-    use platform::windows::window_ext::{
-        hwnd_from_raw, set_immersive_dark_titlebar, set_window_app_icon,
-    };
-    use raw_window_handle::HasWindowHandle;
+    #[cfg(target_os = "windows")]
+    {
+        use platform::windows::window_ext::{
+            hwnd_from_raw, set_immersive_dark_titlebar, set_window_app_icon,
+        };
+        use raw_window_handle::HasWindowHandle;
 
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
-        return;
-    };
-    set_immersive_dark_titlebar(hwnd, true);
-    set_window_app_icon(hwnd);
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
+            return;
+        };
+        set_immersive_dark_titlebar(hwnd, true);
+        set_window_app_icon(hwnd);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use raw_window_handle::HasWindowHandle;
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            platform::macos::panel_ext::set_window_dark_appearance(handle.as_raw(), true);
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = window;
 }
 
 impl Render for SettingsWindowView {
@@ -105,7 +117,7 @@ impl Render for SettingsWindowView {
             .size_full()
             .bg(hex(0x11131A, 1.0))
             .text_color(Palette::text())
-            .font_family("Segoe UI Variable Text")
+            .font_family(platform::ui_font_family())
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -153,7 +165,15 @@ impl Render for SettingsWindowView {
                             .flex()
                             .items_center()
                             .gap(px(3.0))
-                            .child(self.tab_button("状态栏与悬浮", SettingsTab::MenuBar, tab))
+                            .child(self.tab_button(
+                                if cfg!(target_os = "macos") {
+                                    "菜单栏"
+                                } else {
+                                    "状态栏与悬浮"
+                                },
+                                SettingsTab::MenuBar,
+                                tab,
+                            ))
                             .child(self.tab_button("面板布局", SettingsTab::Panel, tab))
                             .child(self.tab_button("数据与同步", SettingsTab::Data, tab))
                             .child(self.tab_button("通用与告警", SettingsTab::General, tab)),
@@ -332,7 +352,13 @@ impl SettingsWindowView {
                 div()
                     .text_size(px(10.5))
                     .text_color(Palette::tertiary())
-                    .child("任务栏 / 悬浮胶囊实时预览"),
+                    .child(if cfg!(target_os = "macos") {
+                        "菜单栏实时预览"
+                    } else if cfg!(target_os = "linux") {
+                        "顶栏 / 悬浮胶囊实时预览"
+                    } else {
+                        "任务栏 / 悬浮胶囊实时预览"
+                    }),
             )
             .child(
                 div()
@@ -463,140 +489,248 @@ impl SettingsWindowView {
                 },
             ));
 
-        // Windows native entry controls
+        let caps = platform::desktop_capabilities();
+
+        // Native entry controls (adapted per OS & display server)
         let st_dock = self.state.clone();
         let st_off_l = self.state.clone();
         let st_off_r = self.state.clone();
         let st_off_0 = self.state.clone();
-        let st_float = self.state.clone();
-        let st_mode = self.state.clone();
+        let st_float_show = self.state.clone();
+        let st_float_hide = self.state.clone();
+        let st_mode_ball = self.state.clone();
+        let st_mode_cap = self.state.clone();
         let st_hide = self.state.clone();
         let st_op1 = self.state.clone();
         let st_op2 = self.state.clone();
         let st_op3 = self.state.clone();
         let st_op4 = self.state.clone();
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(
-                section_card("状态栏与悬浮胶囊显示项")
-                    .child(preview_bar)
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(Palette::tertiary())
-                            .child("亮起的数值会同步显示在任务栏停靠条与桌面悬浮胶囊，点击即可开启或关闭（Agent 呼吸灯空闲时自动隐藏）。"),
-                    )
-                    .child(pills_strip),
-            )
-            .child(
-                section_card("Windows 任务栏嵌入与桌面悬浮层")
-                    .child(setting_row(
-                        "任务栏嵌入显示",
-                        "免 DLL 注入停靠于通知区域左侧；关闭后仅保留系统托盘图标",
-                        toggle_button("set-dock", prefs.taskbar_dock_enabled, move |cx| {
-                            st_dock.update(cx, |s, cx| {
-                                s.prefs.taskbar_dock_enabled = !s.prefs.taskbar_dock_enabled;
+        let entry_card_title = if cfg!(target_os = "macos") {
+            "macOS 顶部菜单栏"
+        } else if cfg!(target_os = "linux") {
+            "Linux 顶栏托盘与桌面悬浮层"
+        } else {
+            "Windows 任务栏嵌入与桌面悬浮层"
+        };
+        let dock_title = if cfg!(target_os = "macos") {
+            "顶部菜单栏实时显示"
+        } else if cfg!(target_os = "linux") {
+            "顶栏实时文字（X-Ayatana-Label）"
+        } else {
+            "任务栏嵌入显示"
+        };
+        let dock_desc = if cfg!(target_os = "macos") {
+            "在 macOS 顶部菜单栏原生绘制四芒星、呼吸灯与双行多列指标"
+        } else if cfg!(target_os = "linux") {
+            "通过 D-Bus StatusNotifierItem 在 GNOME/KDE 顶栏旁显示实时文本（Waybar 可用 --bar-json）"
+        } else {
+            "免 DLL 注入停靠于通知区域左侧；关闭后仅保留系统托盘图标"
+        };
+        let float_desc = if caps.floating_uses_layer_shell {
+            "控制桌面悬浮胶囊/悬浮球显示或隐藏（Wayland Overlay 层），隐藏后仍可从顶栏打开主面板"
+        } else if cfg!(target_os = "macos") {
+            "控制桌面悬浮胶囊/悬浮球显示或隐藏（默认关闭，尊重 macOS 菜单栏优先习惯）"
+        } else {
+            "控制桌面悬浮胶囊/悬浮球显示或隐藏；隐藏后仍可通过任务栏或系统托盘打开主面板"
+        };
+
+        let mut entry_card = section_card(entry_card_title).child(setting_row(
+            dock_title,
+            dock_desc,
+            toggle_button("set-dock", prefs.taskbar_dock_enabled, move |cx| {
+                st_dock.update(cx, |s, cx| {
+                    s.prefs.taskbar_dock_enabled = !s.prefs.taskbar_dock_enabled;
+                    s.persist_preferences();
+                    s.sync_native_host();
+                    cx.notify();
+                });
+            }),
+        ));
+
+        if caps.has_taskbar_offset {
+            entry_card = entry_card.child(setting_row(
+                "任务栏水平微调偏移",
+                "若左侧仍有其他任务栏插件，可微调位置避免遮挡",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(action_pill(
+                        "set-off-l".into(),
+                        "← 10px".into(),
+                        false,
+                        move |cx| {
+                            st_off_l.update(cx, |s, cx| {
+                                s.prefs.adjust_taskbar_offset(-10);
                                 s.persist_preferences();
                                 s.sync_native_host();
                                 cx.notify();
                             });
-                        }),
+                        },
                     ))
+                    .child(action_pill(
+                        "set-off-0".into(),
+                        format!("{}px", prefs.taskbar_offset_px),
+                        false,
+                        move |cx| {
+                            st_off_0.update(cx, |s, cx| {
+                                s.prefs.taskbar_offset_px = 0;
+                                s.persist_preferences();
+                                s.sync_native_host();
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(action_pill(
+                        "set-off-r".into(),
+                        "10px →".into(),
+                        false,
+                        move |cx| {
+                            st_off_r.update(cx, |s, cx| {
+                                s.prefs.adjust_taskbar_offset(10);
+                                s.persist_preferences();
+                                s.sync_native_host();
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .into_any_element(),
+            ));
+        }
+
+        if caps.supports_floating_widget {
+            entry_card = entry_card.child(setting_row(
+                "桌面悬浮层",
+                float_desc,
+                div()
+                    .p(px(2.0))
+                    .rounded(px(7.0))
+                    .bg(Palette::control_surface())
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(action_pill(
+                        "set-float-show".into(),
+                        "显示".into(),
+                        prefs.floating_widget_enabled,
+                        move |cx| {
+                            let changed = st_float_show.update(cx, |s, cx| {
+                                if s.prefs.floating_widget_enabled {
+                                    return false;
+                                }
+                                s.prefs.floating_widget_enabled = true;
+                                s.persist_preferences();
+                                s.sync_native_host();
+                                cx.notify();
+                                true
+                            });
+                            if changed {
+                                sync_floating_window(&st_float_show, true, cx);
+                            }
+                        },
+                    ))
+                    .child(action_pill(
+                        "set-float-hidden".into(),
+                        "隐藏".into(),
+                        !prefs.floating_widget_enabled,
+                        move |cx| {
+                            let changed = st_float_hide.update(cx, |s, cx| {
+                                if !s.prefs.floating_widget_enabled {
+                                    return false;
+                                }
+                                s.prefs.floating_widget_enabled = false;
+                                s.persist_preferences();
+                                s.sync_native_host();
+                                cx.notify();
+                                true
+                            });
+                            if changed {
+                                sync_floating_window(&st_float_hide, false, cx);
+                            }
+                        },
+                    ))
+                    .into_any_element(),
+            ));
+
+            if prefs.floating_widget_enabled {
+                entry_card = entry_card
                     .child(setting_row(
-                        "任务栏水平微调偏移",
-                        "若左侧仍有其他任务栏插件，可微调位置避免遮挡",
+                        "悬浮层形态",
+                        "悬浮胶囊随上方勾选指标自动伸缩；悬浮球仅展示核心环形进度",
                         div()
+                            .p(px(2.0))
+                            .rounded(px(7.0))
+                            .bg(Palette::control_surface())
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
-                            .child(action_pill("set-off-l".into(), "← 10px".into(), false, move |cx| {
-                                st_off_l.update(cx, |s, cx| {
-                                    s.prefs.adjust_taskbar_offset(-10);
-                                    s.persist_preferences();
-                                    s.sync_native_host();
-                                    cx.notify();
-                                });
-                            }))
+                            .gap(px(2.0))
                             .child(action_pill(
-                                "set-off-0".into(),
-                                format!("{}px", prefs.taskbar_offset_px),
-                                false,
+                                "set-float-ball".into(),
+                                "悬浮球".into(),
+                                prefs.floating_mode == FloatingWidgetMode::Ball,
                                 move |cx| {
-                                    st_off_0.update(cx, |s, cx| {
-                                        s.prefs.taskbar_offset_px = 0;
+                                    let changed = st_mode_ball.update(cx, |s, cx| {
+                                        if s.prefs.floating_mode == FloatingWidgetMode::Ball {
+                                            return false;
+                                        }
+                                        s.prefs.floating_mode = FloatingWidgetMode::Ball;
                                         s.persist_preferences();
                                         s.sync_native_host();
                                         cx.notify();
+                                        true
                                     });
+                                    if changed {
+                                        reconcile_floating_window_mode(
+                                            &st_mode_ball,
+                                            FloatingWidgetMode::Ball,
+                                            cx,
+                                        );
+                                    }
                                 },
                             ))
-                            .child(action_pill("set-off-r".into(), "10px →".into(), false, move |cx| {
-                                st_off_r.update(cx, |s, cx| {
-                                    s.prefs.adjust_taskbar_offset(10);
-                                    s.persist_preferences();
-                                    s.sync_native_host();
-                                    cx.notify();
-                                });
-                            }))
+                            .child(action_pill(
+                                "set-float-capsule".into(),
+                                "悬浮胶囊".into(),
+                                prefs.floating_mode == FloatingWidgetMode::Capsule,
+                                move |cx| {
+                                    let changed = st_mode_cap.update(cx, |s, cx| {
+                                        if s.prefs.floating_mode == FloatingWidgetMode::Capsule {
+                                            return false;
+                                        }
+                                        s.prefs.floating_mode = FloatingWidgetMode::Capsule;
+                                        s.persist_preferences();
+                                        s.sync_native_host();
+                                        cx.notify();
+                                        true
+                                    });
+                                    if changed {
+                                        reconcile_floating_window_mode(
+                                            &st_mode_cap,
+                                            FloatingWidgetMode::Capsule,
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
                             .into_any_element(),
                     ))
                     .child(setting_row(
-                        "桌面置顶悬浮层",
-                        "始终置顶、不进任务栏与 Alt+Tab，宽度随上方显示项自动伸缩",
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .child(toggle_button("set-float", prefs.floating_widget_enabled, move |cx| {
-                                let next = st_float.update(cx, |s, cx| {
-                                    s.prefs.floating_widget_enabled = !s.prefs.floating_widget_enabled;
+                        "贴边自动半隐藏",
+                        "将悬浮层拖至屏幕边缘停靠后自动缩进边缘，鼠标移入立即滑出",
+                        toggle_button(
+                            "set-float-hide",
+                            prefs.floating_auto_hide_on_edge,
+                            move |cx| {
+                                st_hide.update(cx, |s, cx| {
+                                    s.prefs.floating_auto_hide_on_edge =
+                                        !s.prefs.floating_auto_hide_on_edge;
                                     s.persist_preferences();
                                     s.sync_native_host();
                                     cx.notify();
-                                    s.prefs.floating_widget_enabled
                                 });
-                                sync_floating_window(&st_float, next, cx);
-                            }))
-                            .child(action_pill(
-                                "set-float-mode".into(),
-                                match prefs.floating_mode {
-                                    FloatingWidgetMode::Ball => "悬浮球".into(),
-                                    FloatingWidgetMode::Capsule => "悬浮胶囊".into(),
-                                },
-                                true,
-                                move |cx| {
-                                    let next = st_mode.update(cx, |s, cx| {
-                                        s.prefs.floating_mode = s.prefs.floating_mode.toggled();
-                                        s.persist_preferences();
-                                        s.sync_native_host();
-                                        cx.notify();
-                                        s.prefs.floating_mode
-                                    });
-                                    reconcile_floating_window_mode(&st_mode, next, cx);
-                                },
-                            ))
-                            .child(action_pill(
-                                "set-float-hide".into(),
-                                if prefs.floating_auto_hide_on_edge {
-                                    "贴边隐藏: 开".into()
-                                } else {
-                                    "贴边隐藏: 关".into()
-                                },
-                                prefs.floating_auto_hide_on_edge,
-                                move |cx| {
-                                    st_hide.update(cx, |s, cx| {
-                                        s.prefs.floating_auto_hide_on_edge =
-                                            !s.prefs.floating_auto_hide_on_edge;
-                                        s.persist_preferences();
-                                        s.sync_native_host();
-                                        cx.notify();
-                                    });
-                                },
-                            ))
-                            .into_any_element(),
+                            },
+                        ),
                     ))
                     .child(setting_row(
                         "悬浮层不透明度",
@@ -654,8 +788,47 @@ impl SettingsWindowView {
                                 },
                             ))
                             .into_any_element(),
-                    )),
+                    ));
+            }
+        } else if let Some(reason) = caps.floating_unsupported_reason {
+            entry_card = entry_card.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(0x4F8CFF18))
+                    .border_1()
+                    .border_color(rgba(0x4F8CFF38))
+                    .text_size(px(10.5))
+                    .text_color(Palette::secondary())
+                    .child(reason),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                section_card(if cfg!(target_os = "macos") {
+                    "菜单栏显示项"
+                } else {
+                    "状态栏与悬浮胶囊显示项"
+                })
+                    .child(preview_bar)
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(Palette::tertiary())
+                            .child(if cfg!(target_os = "macos") {
+                                "亮起的数值会同步显示在 macOS 顶部菜单栏，点击即可开启或关闭（Agent 呼吸灯空闲时自动隐藏）。"
+                            } else {
+                                "亮起的数值会同步显示在系统状态栏与桌面悬浮胶囊，点击即可开启或关闭（Agent 呼吸灯空闲时自动隐藏）。"
+                            }),
+                    )
+                    .child(pills_strip),
             )
+            .child(entry_card)
             .into_any_element()
     }
 
@@ -915,7 +1088,13 @@ impl SettingsWindowView {
             )
             .child(setting_row(
                 "后台静默同步官方配额",
-                "隐藏原生控制台 + Win32 Job Object 沙箱调用 agy --settings，退出零残留不改配置",
+                if cfg!(target_os = "macos") {
+                    "使用 openpty + kqueue 看门狗静默调用 agy --settings，退出零残留不改配置"
+                } else if cfg!(target_os = "linux") {
+                    "使用 openpty + PR_SET_PDEATHSIG 看门狗静默调用 agy --settings，退出零残留不改配置"
+                } else {
+                    "隐藏原生控制台 + Win32 Job Object 沙箱调用 agy --settings，退出零残留不改配置"
+                },
                 action_pill(
                     "btn-sync-now".into(),
                     if sync_in_progress {
@@ -1179,7 +1358,7 @@ impl SettingsWindowView {
                 section_card("基础偏好")
                     .child(setting_row(
                         "详情仪表盘主题",
-                        "切换深色 / 浅色 / 跟随 Windows 系统主题（详情看板顶部也可一键切换）",
+                        "切换深色 / 浅色 / 跟随操作系统主题（详情看板顶部也可一键切换）",
                         theme_pills.into_any_element(),
                     ))
                     .child(setting_row(
@@ -1250,7 +1429,13 @@ impl SettingsWindowView {
                     ))
                     .child(setting_row(
                         "开机自动启动",
-                        "写入当前用户 HKCU\\...\\Run，无需管理员权限",
+                        if cfg!(target_os = "macos") {
+                            "通过 macOS 登录项（SMAppService / LaunchAgent）自动启动"
+                        } else if cfg!(target_os = "linux") {
+                            "写入当前用户 ~/.config/autostart/ 桌面自启动项"
+                        } else {
+                            "写入当前用户 HKCU\\...\\Run，无需管理员权限"
+                        },
                         toggle_button("set-autostart", prefs.launch_at_login, move |cx| {
                             st_autostart.update(cx, |s, cx| {
                                 s.prefs.launch_at_login = !s.prefs.launch_at_login;
@@ -1261,7 +1446,13 @@ impl SettingsWindowView {
                     )),
             )
             .child(
-                section_card("Windows 原生通知与告警")
+                section_card(if cfg!(target_os = "macos") {
+                    "macOS 原生通知与告警"
+                } else if cfg!(target_os = "linux") {
+                    "Linux 原生桌面通知与告警"
+                } else {
+                    "Windows 原生通知与告警"
+                })
                     .child(setting_row(
                         "额度预警通知",
                         "5h / 周额度达到 95% 或超过当前时间安全配速线时提醒",

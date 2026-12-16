@@ -103,6 +103,7 @@ impl AppState {
             floating_mode: self.prefs.floating_mode,
             floating_auto_hide: self.prefs.floating_auto_hide_on_edge,
             panel_visible: self.panel_window.is_some(),
+            is_syncing: self.sync_in_progress || self.is_refreshing,
         }
     }
 
@@ -216,7 +217,7 @@ impl AppState {
         self.source_status_message = Some("请在弹出的系统窗口中选择数据目录...".to_string());
         cx.notify();
         let _ = std::thread::Builder::new()
-            .name("win32-folder-picker".to_string())
+            .name("os-folder-picker".to_string())
             .spawn(move || {
                 if let Some(path) =
                     platform::pick_folder_dialog("选择 Antigravity / 第三方客户端数据目录")
@@ -301,9 +302,12 @@ impl AppState {
     }
 
     pub fn send_test_notification(&self) {
+        let os_label = platform::desktop_capabilities().os_label;
         self.host.show_notification(
             "Antigravity Usage Monitor".to_string(),
-            "原生 Windows 通知通道正常，将在超安全线或检测到路由异常时提醒你。".to_string(),
+            format!(
+                "原生 {os_label} 通知通道正常，将在超安全线或检测到路由异常时提醒你。"
+            ),
             NotificationSeverity::Info,
         );
     }
@@ -432,6 +436,9 @@ pub fn handle_platform_event(state_entity: &Entity<AppState>, event: PlatformEve
             });
         }
         PlatformEvent::ToggleFloatingWidget => {
+            if !platform::desktop_capabilities().supports_floating_widget {
+                return;
+            }
             let now_enabled = state_entity.update(cx, |state, cx| {
                 state.prefs.floating_widget_enabled = !state.prefs.floating_widget_enabled;
                 state.sync_native_host();
@@ -442,6 +449,9 @@ pub fn handle_platform_event(state_entity: &Entity<AppState>, event: PlatformEve
             sync_floating_window(state_entity, now_enabled, cx);
         }
         PlatformEvent::SetFloatingMode(mode) => {
+            if !platform::desktop_capabilities().supports_floating_widget {
+                return;
+            }
             let changed = state_entity.update(cx, |state, cx| {
                 let was_enabled = state.prefs.floating_widget_enabled;
                 let changed = state.prefs.floating_mode != mode || !was_enabled;
@@ -536,7 +546,7 @@ pub fn open_panel_window(state_entity: &Entity<AppState>, anchor: PanelAnchor, c
     let state_for_view = state_entity.clone();
     let state_for_done = state_entity.clone();
 
-    let options = WindowOptions {
+    let make_popup_options = move || WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: Point::new(px(0.0), px(0.0)),
             size: Size::new(px(PANEL_WIDTH_DIP), px(initial_height)),
@@ -553,7 +563,44 @@ pub fn open_panel_window(state_entity: &Entity<AppState>, anchor: PanelAnchor, c
         ..Default::default()
     };
 
+    #[cfg(target_os = "linux")]
+    let options = if platform::desktop_capabilities().floating_uses_layer_shell {
+        let mut opts = make_popup_options();
+        opts.kind = WindowKind::LayerShell(gpui::layer_shell::LayerShellOptions {
+            namespace: "antigravity-usage-monitor-panel".to_string(),
+            layer: gpui::layer_shell::Layer::Overlay,
+            anchor: gpui::layer_shell::Anchor::TOP | gpui::layer_shell::Anchor::RIGHT,
+            exclusive_zone: None,
+            exclusive_edge: None,
+            margin: Some((px(10.0), px(14.0), px(0.0), px(0.0))),
+            keyboard_interactivity: gpui::layer_shell::KeyboardInteractivity::OnDemand,
+        });
+        opts
+    } else {
+        make_popup_options()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let options = make_popup_options();
+
     cx.spawn(async move |cx| {
+        #[cfg(target_os = "linux")]
+        let open_res = {
+            let st_first = state_for_view.clone();
+            let first = cx
+                .open_window(options, move |window, cx| {
+                    cx.new(|cx| MainPanelView::new(st_first, anchor, window, cx))
+                })
+                .await;
+            if first.is_ok() {
+                first
+            } else {
+                cx.open_window(make_popup_options(), move |window, cx| {
+                    cx.new(|cx| MainPanelView::new(state_for_view, anchor, window, cx))
+                })
+                .await
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
         let open_res = cx
             .open_window(options, move |window, cx| {
                 cx.new(|cx| MainPanelView::new(state_for_view, anchor, window, cx))
@@ -582,6 +629,8 @@ pub fn open_panel_window(state_entity: &Entity<AppState>, anchor: PanelAnchor, c
                 if let Some(hwnd_raw) = panel_hwnd_raw {
                     spawn_windows_panel_blur_watcher(state_for_done.clone(), any_handle, hwnd_raw, cx);
                 }
+                #[cfg(not(target_os = "windows"))]
+                let _ = panel_hwnd_raw;
             } else {
                 state_for_done.update(cx, |state, cx| {
                     state.panel_opening = false;
@@ -818,20 +867,25 @@ pub fn reconcile_floating_window_mode(
         let (w_dip, h_dip) = floating_window_size_dip(mode, &metrics);
         let _ = handle.update(cx, |_, window, _| {
             window.resize(size(px(w_dip), px(h_dip)));
-            #[cfg(target_os = "windows")]
             crate::ui::floating_widget::reposition_after_mode_switch(window, w_dip, h_dip);
         });
-    } else {
+    } else if state_entity.read(cx).prefs.floating_widget_enabled {
         sync_floating_window(state_entity, true, cx);
     }
 }
 
 pub fn open_floating_window(state_entity: &Entity<AppState>, cx: &mut App) {
-    let (mode, metrics) = {
+    let caps = platform::desktop_capabilities();
+    if !caps.supports_floating_widget {
+        return;
+    }
+
+    let (mode, metrics, snap_edge) = {
         let s = state_entity.read(cx);
         (
             s.prefs.floating_mode,
             s.snapshot.taskbar_metrics_with_prefs(&s.prefs),
+            s.prefs.floating_snap_edge,
         )
     };
     let (w_dip, h_dip) = floating_window_size_dip(mode, &metrics);
@@ -843,7 +897,7 @@ pub fn open_floating_window(state_entity: &Entity<AppState>, cx: &mut App) {
     let state_for_view = state_entity.clone();
     let state_for_done = state_entity.clone();
 
-    let options = WindowOptions {
+    let make_popup_options = move || WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: point(px(0.0), px(0.0)),
             size: size(px(w_dip), px(h_dip)),
@@ -860,7 +914,54 @@ pub fn open_floating_window(state_entity: &Entity<AppState>, cx: &mut App) {
         ..Default::default()
     };
 
+    #[cfg(target_os = "linux")]
+    let options = if caps.floating_uses_layer_shell {
+        let anchor = match snap_edge {
+            usage_core::SnapEdge::Left => gpui::layer_shell::Anchor::LEFT,
+            usage_core::SnapEdge::Top => gpui::layer_shell::Anchor::TOP,
+            usage_core::SnapEdge::Right | usage_core::SnapEdge::None => {
+                gpui::layer_shell::Anchor::RIGHT
+            }
+        };
+        let mut opts = make_popup_options();
+        opts.kind = WindowKind::LayerShell(gpui::layer_shell::LayerShellOptions {
+            namespace: "antigravity-usage-monitor-floating".to_string(),
+            layer: gpui::layer_shell::Layer::Overlay,
+            anchor,
+            exclusive_zone: None,
+            exclusive_edge: None,
+            margin: Some((px(12.0), px(12.0), px(12.0), px(12.0))),
+            keyboard_interactivity: gpui::layer_shell::KeyboardInteractivity::None,
+        });
+        opts
+    } else {
+        make_popup_options()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let options = {
+        let _ = snap_edge;
+        make_popup_options()
+    };
+
     cx.spawn(async move |cx| {
+        #[cfg(target_os = "linux")]
+        let open_res = {
+            let st_first = state_for_view.clone();
+            let first = cx
+                .open_window(options, move |window, cx| {
+                    cx.new(|cx| FloatingWidgetView::new(st_first, window, cx))
+                })
+                .await;
+            if first.is_ok() {
+                first
+            } else {
+                cx.open_window(make_popup_options(), move |window, cx| {
+                    cx.new(|cx| FloatingWidgetView::new(state_for_view, window, cx))
+                })
+                .await
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
         let open_res = cx
             .open_window(options, move |window, cx| {
                 cx.new(|cx| FloatingWidgetView::new(state_for_view, window, cx))
@@ -869,6 +970,17 @@ pub fn open_floating_window(state_entity: &Entity<AppState>, cx: &mut App) {
 
         let _ = cx.update(|cx| {
             if let Ok(handle) = open_res {
+                let still_enabled = state_for_done.read(cx).prefs.floating_widget_enabled;
+                if !still_enabled {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                    state_for_done.update(cx, |state, cx| {
+                        state.floating_opening = false;
+                        cx.notify();
+                    });
+                    return;
+                }
                 let _ = handle.update(cx, |view, window, cx| {
                     view.apply_post_open_window_style(window, cx);
                     window.refresh();

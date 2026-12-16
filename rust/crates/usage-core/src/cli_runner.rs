@@ -93,6 +93,15 @@ pub fn caller_label_from_ancestors(ancestors: &[AncestorProcess]) -> Option<Stri
                 | "bash"
                 | "zsh"
                 | "fish"
+                | "dash"
+                | "nu"
+                | "login"
+                | "tmux"
+                | "tmux: server"
+                | "screen"
+                | "launchd"
+                | "systemd"
+                | "init"
                 | "explorer"
                 | "svchost"
                 | "services"
@@ -100,21 +109,32 @@ pub fn caller_label_from_ancestors(ancestors: &[AncestorProcess]) -> Option<Stri
                 | "runtimebroker"
                 | "openconsole"
                 | "node"
+                | "env"
         ) {
             continue;
         }
 
         let mapped = match lower.as_str() {
             "windowsterminal" | "wt" => "Windows Terminal",
-            "code" => "VS Code",
+            "terminal" => "Terminal",
+            "iterm2" | "iterm" => "iTerm2",
+            "ghostty" => "Ghostty",
+            "kitty" => "Kitty",
+            "konsole" => "Konsole",
+            "gnome-terminal-server" | "gnome-terminal" | "kgx" => "GNOME Terminal",
+            "ptyxis" => "Ptyxis",
+            "foot" => "Foot",
+            "tilix" => "Tilix",
+            "xfce4-terminal" => "XFCE Terminal",
+            "code" | "code helper" | "code helper (plugin)" => "VS Code",
             "code - insiders" => "VS Code Insiders",
             "antigravity" => "Antigravity",
             "t3" | "t3code" | "t3 code" | "t3-code" => "T3 Code",
             "cursor" => "Cursor",
-            "zed" => "Zed",
+            "zed" | "zed-editor" => "Zed",
             "wezterm-gui" | "wezterm" => "WezTerm",
             "alacritty" => "Alacritty",
-            "warp" => "Warp",
+            "warp" | "stable" => "Warp",
             "windsurf" => "Windsurf",
             "electron" => "Electron",
             _ => base,
@@ -124,30 +144,68 @@ pub fn caller_label_from_ancestors(ancestors: &[AncestorProcess]) -> Option<Stri
     None
 }
 
+/// Extracts a 36-char lowercase conversation UUID from an open file descriptor path
+/// (`presence/<uuid>.lock`, `conversations/<uuid>.db`, `conversations/<uuid>.db-wal`,
+/// or `conversations/<uuid>.db-shm`). Pure path inspection — never reads file contents.
+pub fn extract_conversation_uuid_from_open_path(path: &str) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    let p = std::path::Path::new(path);
+    let file_name = p.file_name()?.to_str()?;
+    let parent_dir = p.parent()?.file_name()?.to_str()?.to_ascii_lowercase();
+
+    let candidate = if parent_dir == "presence" {
+        file_name.strip_suffix(".lock")?
+    } else if parent_dir == "conversations" {
+        file_name
+            .strip_suffix(".db-wal")
+            .or_else(|| file_name.strip_suffix(".db-shm"))
+            .or_else(|| file_name.strip_suffix(".db"))?
+    } else {
+        return None;
+    };
+
+    let bytes = candidate.as_bytes();
+    if bytes.len() != 36 {
+        return None;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return None;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return None;
+        }
+    }
+    Some(candidate.to_ascii_lowercase())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn classifies_headless_agy_and_windows_ancestors() {
+    fn classifies_headless_agy_and_cross_platform_ancestors() {
         assert!(is_headless_agy_arguments(&[
             "agy.exe".into(),
             "acp".into(),
         ]));
         assert!(is_headless_agy_arguments(&[
-            "agy.exe".into(),
+            "agy".into(),
             "--model".into(),
             "gemini-4-neon".into(),
             "-p".into(),
             "ignored".into(),
         ]));
         assert!(!is_headless_agy_arguments(&[
-            "agy.exe".into(),
+            "agy".into(),
             "--settings".into(),
             "probe.json".into(),
         ]));
 
-        let label = caller_label_from_ancestors(&[
+        let win_label = caller_label_from_ancestors(&[
             AncestorProcess {
                 executable_name: "pwsh.exe".into(),
             },
@@ -155,6 +213,48 @@ mod tests {
                 executable_name: "WindowsTerminal.exe".into(),
             },
         ]);
-        assert_eq!(label.as_deref(), Some("Windows Terminal"));
+        assert_eq!(win_label.as_deref(), Some("Windows Terminal"));
+
+        let mac_label = caller_label_from_ancestors(&[
+            AncestorProcess {
+                executable_name: "zsh".into(),
+            },
+            AncestorProcess {
+                executable_name: "iTerm2".into(),
+            },
+        ]);
+        assert_eq!(mac_label.as_deref(), Some("iTerm2"));
+
+        let linux_label = caller_label_from_ancestors(&[
+            AncestorProcess {
+                executable_name: "bash".into(),
+            },
+            AncestorProcess {
+                executable_name: "tmux".into(),
+            },
+            AncestorProcess {
+                executable_name: "kitty".into(),
+            },
+        ]);
+        assert_eq!(linux_label.as_deref(), Some("Kitty"));
+
+        assert_eq!(
+            extract_conversation_uuid_from_open_path(
+                "/Users/me/.gemini/antigravity/presence/12345678-ABCD-1234-abcd-1234567890ab.lock"
+            )
+            .as_deref(),
+            Some("12345678-abcd-1234-abcd-1234567890ab")
+        );
+        assert_eq!(
+            extract_conversation_uuid_from_open_path(
+                "/home/me/.gemini/antigravity/conversations/12345678-1234-1234-1234-1234567890ab.db-wal"
+            )
+            .as_deref(),
+            Some("12345678-1234-1234-1234-1234567890ab")
+        );
+        assert_eq!(
+            extract_conversation_uuid_from_open_path("/home/me/.gemini/antigravity/conversations/not-a-uuid.db"),
+            None
+        );
     }
 }

@@ -440,8 +440,12 @@ pub fn show_native_context_menu(
         add_sep();
         add_item(
             CMD_TOGGLE_FLOATING,
-            "显示桌面悬浮层",
-            Some(state.floating_widget_enabled),
+            if state.floating_widget_enabled {
+                "隐藏桌面悬浮层"
+            } else {
+                "显示桌面悬浮层"
+            },
+            None,
         );
         add_item(
             CMD_FLOATING_BALL,

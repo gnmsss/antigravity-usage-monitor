@@ -58,6 +58,13 @@ fn build_cli_engine_options(args: &[String]) -> EngineOptions {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
+    // 0. Self-hosted `--agy-sync-wrapper` (macOS kqueue / Linux PR_SET_PDEATHSIG watchdog):
+    //    zero GUI init, guarantees zero orphan `agy` processes on parent crash/SIGKILL.
+    if args.iter().any(|a| a == "--agy-sync-wrapper") {
+        let code = platform::run_agy_sync_wrapper(&args[1..]);
+        std::process::exit(code);
+    }
+
     // 1. Self-hosted `--statusline-bridge` subcommand: zero GUI init, atomic write, ALWAYS exits 0.
     if args.iter().any(|a| a == STATUSLINE_BRIDGE_FLAG) {
         let paths = resolve_paths(&PathResolverOptions {
@@ -148,24 +155,21 @@ fn main() {
         return;
     }
 
-    // 4. Status bar JSON output (Waybar / Polybar / scripts).
+    // 4. Status bar JSON output (Waybar / Polybar / KDE Plasmoid / scripts).
     if args.iter().any(|a| a == "--bar-json") {
         let use_demo = args.iter().any(|a| a == "--demo");
+        let opts = build_cli_engine_options(&args);
+        let paths = resolve_paths(&opts.path_options);
+        let mut prefs_store = PreferencesStore::new(paths.preferences_path);
+        let prefs = prefs_store.load();
         let snapshot = if use_demo {
             MonitorSnapshot::demo_poc(0)
         } else {
-            let mut engine = UsageMonitorEngine::new(build_cli_engine_options(&args));
+            let mut engine = UsageMonitorEngine::new(opts);
             let report = engine.refresh_now(false);
             to_monitor_snapshot(&report, 1)
         };
-        let metrics = snapshot.taskbar_metrics();
-        let payload = serde_json::json!({
-            "text": format!("{} {} · {} {} · {}", metrics.top_label, metrics.top_value, metrics.bottom_label, metrics.bottom_value, metrics.spend_value),
-            "tooltip": metrics.tooltip,
-            "todayUsd": snapshot.spend_day.estimated_cost_usd,
-            "runningAgents": metrics.running_agents,
-            "hasOfficialQuota": snapshot.quota.is_official_bridge_ready,
-        });
+        let payload = platform::build_bar_json(&snapshot, &prefs);
         println!("{payload}");
         return;
     }
@@ -202,9 +206,17 @@ fn main() {
     platform::sweep_stale_sync_temp_dirs();
 
     // Load persisted user preferences before opening windows.
+    let caps = platform::desktop_capabilities();
     let resolved_paths = resolve_paths(&engine_options.path_options);
+    let prefs_existed = resolved_paths.preferences_path.exists();
     let mut prefs_store = PreferencesStore::new(resolved_paths.preferences_path);
     let mut initial_prefs = prefs_store.load();
+    if !prefs_existed {
+        initial_prefs.floating_widget_enabled = caps.default_floating_enabled;
+    }
+    if !caps.supports_floating_widget {
+        initial_prefs.floating_widget_enabled = false;
+    }
     initial_prefs.launch_at_login = platform::is_autostart_enabled();
     if start_as_ball {
         initial_prefs.floating_mode = FloatingWidgetMode::Ball;
@@ -213,6 +225,9 @@ fn main() {
     application()
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
+            #[cfg(target_os = "macos")]
+            cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+
             let (update_tx, update_rx) = async_channel::unbounded::<WorkerMessage>();
             let (initial_snapshot, worker) = if demo_mode {
                 (MonitorSnapshot::demo_poc(0), None)
@@ -238,6 +253,7 @@ fn main() {
                 floating_mode: initial_prefs.floating_mode,
                 floating_auto_hide: initial_prefs.floating_auto_hide_on_edge,
                 panel_visible: false,
+                is_syncing: false,
             };
 
             let host = match PlatformHost::start(initial_native, event_tx) {
@@ -267,21 +283,23 @@ fn main() {
                 st
             });
 
-            if initial_prefs.floating_widget_enabled {
+            if initial_prefs.floating_widget_enabled && caps.supports_floating_widget {
                 open_floating_window(&state_entity, cx);
             }
 
             if open_panel_on_start {
-                #[cfg(target_os = "windows")]
-                let anchor = {
-                    let work = platform::windows::theme::primary_monitor_work_area();
+                let work = platform::primary_work_area();
+                let anchor = if cfg!(target_os = "macos") {
+                    PanelAnchor::TrayPoint {
+                        x: work.right - 220,
+                        y: work.top,
+                    }
+                } else {
                     PanelAnchor::TrayPoint {
                         x: work.right - 220,
                         y: work.bottom,
                     }
                 };
-                #[cfg(not(target_os = "windows"))]
-                let anchor = PanelAnchor::TrayPoint { x: 800, y: 600 };
 
                 open_panel_window(&state_entity, anchor, cx);
             }

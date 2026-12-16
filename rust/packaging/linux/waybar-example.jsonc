@@ -1,0 +1,20 @@
+// Waybar custom module example for Antigravity Usage Monitor
+// Add "custom/antigravity" to your Waybar modules-right array and copy the block below:
+{
+  "custom/antigravity": {
+    "exec": "antigravity-usage-monitor --bar-json",
+    "return-type": "json",
+    "interval": 15,
+    "on-click": "antigravity-usage-monitor --open-panel",
+    "on-click-right": "antigravity-usage-monitor --open-settings"
+  }
+}
+
+/* Optional Waybar style.css snippets:
+#custom-antigravity.safe     { color: #5ec27b; }
+#custom-antigravity.moderate { color: #9ec95a; }
+#custom-antigravity.warning  { color: #e3a24b; }
+#custom-antigravity.high     { color: #e57a4b; }
+#custom-antigravity.critical { color: #e5584f; font-weight: bold; }
+#custom-antigravity.running  { border-bottom: 2px solid #4f8cff; }
+*/

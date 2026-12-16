@@ -9,8 +9,12 @@ permissions:
   contents: write
 
 jobs:
-  release-macos:
+  build-swift-macos:
+    name: Build Swift macOS & Antigravity Plugin
     runs-on: macos-26
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -62,7 +66,7 @@ jobs:
       - name: Verify notification callbacks have no actor isolation assertions
         run: ./Scripts/verify-notification-isolation.sh
 
-      - name: Package .zip, .dmg, plugin .zip, and SHA-256 checksums
+      - name: Package Swift .zip, .dmg, and plugin .zip
         env:
           APP_VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -87,22 +91,194 @@ jobs:
           chmod +x Scripts/build-dmg.sh
           ./Scripts/build-dmg.sh
 
-          (cd dist && shasum -a 256 "${DMG_NAME}" "${ZIP_NAME}" "${PLUGIN_ZIP_NAME}" > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Upload Swift macOS & Plugin artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-swift-macos
+          path: |
+            dist/*.dmg
+            dist/*.zip
+
+  build-rust-windows:
+    name: Build Rust Desktop (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract version from tag
+        id: version
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $ver = $tag.TrimStart('v', 'V')
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Setup Rust toolchain (1.100.1)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
+      - name: Build Windows portable ZIP & NSIS installer
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+          .\rust\packaging\windows\build-portable.ps1 -Version "${{ steps.version.outputs.version }}" -BuildInstaller
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rust-windows
+          path: |
+            rust/dist/*.zip
+            rust/dist/*-setup.exe
+
+  build-rust-macos:
+    name: Build Rust Desktop (macOS arm64)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract version from tag
+        id: version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust toolchain (1.100.1)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+
+      - name: Build & package macOS Rust .zip and .dmg
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          BUILD_DMG: "1"
+        run: |
+          chmod +x rust/packaging/macos/build-app.sh
+          ./rust/packaging/macos/build-app.sh
+
+      - name: Upload Rust macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rust-macos
+          path: |
+            rust/dist/*.zip
+            rust/dist/*.dmg
+
+  build-rust-linux:
+    name: Build Rust Desktop (Linux x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract version from tag
+        id: version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux GPUI & X11/Wayland build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libssl-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - name: Setup Rust toolchain (1.100.1)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+
+      - name: Build & package Linux .tar.gz
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          chmod +x rust/packaging/linux/build-tarball.sh
+          ./rust/packaging/linux/build-tarball.sh
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rust-linux
+          path: |
+            rust/dist/*.tar.gz
+
+  publish-release:
+    name: Publish Multi-Platform GitHub Release
+    needs:
+      - build-swift-macos
+      - build-rust-windows
+      - build-rust-macos
+      - build-rust-linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all platform release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Compute unified SHA256SUMS.txt
+        run: |
+          (cd dist && sha256sum *.dmg *.zip *.exe *.tar.gz > SHA256SUMS.txt)
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ needs.build-swift-macos.outputs.tag }}
+          VERSION: ${{ needs.build-swift-macos.outputs.version }}
         run: |
           chmod +x Scripts/release-notes.sh
-          ZIP_SHA="$(grep "AntigravityUsageMonitor-${VERSION}-macOS-arm64\.zip$" dist/SHA256SUMS.txt | awk '{print $1}')"
+          ZIP_SHA="$(grep "AntigravityUsageMonitor-${VERSION}-macOS-arm64\.zip$" dist/SHA256SUMS.txt | awk '{print $1}' || true)"
           if Scripts/release-notes.sh "$VERSION" "$ZIP_SHA" > release-notes.md; then
             gh release create "$TAG" \
               dist/*.dmg \
               dist/*.zip \
+              dist/*.exe \
+              dist/*.tar.gz \
               dist/SHA256SUMS.txt \
               --title "Antigravity Usage Monitor ${TAG}" \
               --notes-file release-notes.md
@@ -110,6 +286,8 @@ jobs:
             gh release create "$TAG" \
               dist/*.dmg \
               dist/*.zip \
+              dist/*.exe \
+              dist/*.tar.gz \
               dist/SHA256SUMS.txt \
               --title "Antigravity Usage Monitor ${TAG}" \
               --generate-notes

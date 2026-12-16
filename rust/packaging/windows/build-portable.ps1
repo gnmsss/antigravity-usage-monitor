@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
 param(
     [switch]$SkipTests,
-    [switch]$BuildInstaller
+    [switch]$BuildInstaller,
+    [string]$Version = ""
 )
 
 Set-StrictMode -Version Latest
@@ -11,10 +12,14 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RustRoot = (Resolve-Path (Join-Path $ScriptDir '..\..')).Path
 $RepoRoot = (Resolve-Path (Join-Path $RustRoot '..')).Path
 
-# Parse workspace version from rust/Cargo.toml
-$CargoToml = Get-Content (Join-Path $RustRoot 'Cargo.toml') -Raw
-$VersionMatch = [regex]::Match($CargoToml, '(?m)^\s*version\s*=\s*"([^"]+)"')
-$Version = if ($VersionMatch.Success) { $VersionMatch.Groups[1].Value } else { '0.7.0' }
+# Parse workspace version from rust/Cargo.toml unless overridden via -Version
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $CargoToml = Get-Content (Join-Path $RustRoot 'Cargo.toml') -Raw
+    $VersionMatch = [regex]::Match($CargoToml, '(?m)^\s*version\s*=\s*"([^"]+)"')
+    $Version = if ($VersionMatch.Success) { $VersionMatch.Groups[1].Value } else { '0.7.0' }
+} else {
+    $Version = $Version.TrimStart('v', 'V')
+}
 
 Write-Host "==> Building Antigravity Usage Monitor v$Version (Windows x64)" -ForegroundColor Cyan
 

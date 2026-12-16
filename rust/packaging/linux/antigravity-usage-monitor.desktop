@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Antigravity Usage Monitor
+GenericName=AI Quota & Token Usage Monitor
+Comment=Monitor Antigravity official quota and local token usage
+Exec=antigravity-usage-monitor
+Icon=antigravity-usage-monitor
+Terminal=false
+Categories=Utility;System;Monitor;
+StartupNotify=false
+StartupWMClass=antigravity-usage-monitor

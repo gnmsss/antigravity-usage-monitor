@@ -100,3 +100,117 @@ jobs:
           }
           console.log("Plugin artifacts verified:", manifest.name, manifest.version, "app.html bytes:", Buffer.byteLength(html, "utf8"));
           NODE
+
+  rust-desktop:
+    name: Rust Desktop (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            platform: windows
+          - label: macOS arm64
+            os: macos-latest
+            platform: macos
+          - label: Linux x64
+            os: ubuntu-latest
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux GPUI & X11/Wayland build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libssl-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - name: Setup Rust toolchain (1.100.1)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+
+      - name: Run Rust workspace unit & shared contract tests
+        working-directory: rust
+        run: cargo test --workspace
+
+      - name: Build release binary (GPUI + native OS platform layer)
+        working-directory: rust
+        run: cargo build --release --bin antigravity-usage-monitor
+
+      - name: Smoke-test --bar-json CLI mode (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $out = & .\rust\target\release\antigravity-usage-monitor.exe --bar-json --demo | ConvertFrom-Json
+          if (-not $out.text -or -not $out.tooltip -or -not $out.hasOfficialQuota) {
+            throw "Unexpected --bar-json output"
+          }
+          Write-Host "Verified --bar-json:" $out.text
+
+      - name: Smoke-test --bar-json CLI mode (macOS / Linux)
+        if: matrix.platform != 'windows'
+        run: |
+          JSON_OUT="$(./rust/target/release/antigravity-usage-monitor --bar-json --demo)"
+          echo "$JSON_OUT"
+          python3 -c '
+          import json, sys
+          data = json.loads(sys.argv[1])
+          assert data.get("text", "").startswith("✦ "), data
+          assert data.get("hasOfficialQuota") is True, data
+          assert isinstance(data.get("columns"), list) and len(data["columns"]) > 0, data
+          ' "$JSON_OUT"
+
+      - name: Package Windows portable archive
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          .\rust\packaging\windows\build-portable.ps1 -SkipTests
+
+      - name: Package macOS .app & .zip archive
+        if: matrix.platform == 'macos'
+        env:
+          SKIP_TESTS: "1"
+          BUILD_DMG: "0"
+        run: |
+          chmod +x rust/packaging/macos/build-app.sh
+          ./rust/packaging/macos/build-app.sh
+
+      - name: Package Linux .tar.gz archive (with Waybar & KDE Plasmoid)
+        if: matrix.platform == 'linux'
+        env:
+          SKIP_TESTS: "1"
+        run: |
+          chmod +x rust/packaging/linux/build-tarball.sh
+          ./rust/packaging/linux/build-tarball.sh
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-desktop-${{ matrix.platform }}
+          path: |
+            rust/dist/*.zip
+            rust/dist/*.tar.gz
+            rust/dist/SHA256SUMS*.txt
+          retention-days: 14

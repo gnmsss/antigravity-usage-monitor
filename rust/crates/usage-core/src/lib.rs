@@ -33,7 +33,7 @@ pub use bridge::{
 };
 pub use cli_runner::{
     AncestorProcess, LiveProcessInfo, ProcessKind, caller_label_from_ancestors,
-    is_headless_agy_arguments,
+    extract_conversation_uuid_from_open_path, is_headless_agy_arguments,
 };
 pub use engine::{DashboardReport, EngineOptions, UsageMonitorEngine, to_monitor_snapshot};
 pub use external_sources::{

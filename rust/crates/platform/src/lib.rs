@@ -5,10 +5,100 @@ use usage_core::{
     FloatingWidgetMode, LiveProcessInfo, NotificationSeverity, SilentSyncOutcome, TaskbarMetrics,
 };
 
+pub mod bar_json;
+pub mod geometry;
+
+#[cfg(unix)]
+pub mod unix_common;
+
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-/// Screen-space rectangle in physical pixels.
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+pub use bar_json::{build_bar_json, build_runtime_status_json, format_compact_bar_label};
+
+/// Runtime capability profile describing what native desktop entry surfaces are supported
+/// on the current OS / display server (Windows, macOS, Linux X11, Wayland LayerShell, GNOME Wayland).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopCapabilities {
+    pub has_taskbar_dock: bool,
+    pub has_taskbar_offset: bool,
+    pub supports_floating_widget: bool,
+    pub floating_uses_layer_shell: bool,
+    pub default_floating_enabled: bool,
+    pub floating_unsupported_reason: Option<&'static str>,
+    pub os_label: &'static str,
+}
+
+pub fn desktop_capabilities() -> DesktopCapabilities {
+    #[cfg(target_os = "windows")]
+    {
+        DesktopCapabilities {
+            has_taskbar_dock: true,
+            has_taskbar_offset: true,
+            supports_floating_widget: true,
+            floating_uses_layer_shell: false,
+            default_floating_enabled: true,
+            floating_unsupported_reason: None,
+            os_label: "Windows",
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        DesktopCapabilities {
+            has_taskbar_dock: true,
+            has_taskbar_offset: false,
+            supports_floating_widget: false,
+            floating_uses_layer_shell: false,
+            default_floating_enabled: false,
+            floating_unsupported_reason: None,
+            os_label: "macOS",
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        linux::window_ext::LinuxDesktopEnv::detect().capabilities()
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        DesktopCapabilities {
+            has_taskbar_dock: false,
+            has_taskbar_offset: false,
+            supports_floating_widget: false,
+            floating_uses_layer_shell: false,
+            default_floating_enabled: false,
+            floating_unsupported_reason: Some("当前操作系统暂不支持桌面悬浮层"),
+            os_label: "Unknown OS",
+        }
+    }
+}
+
+/// Preferred native sans-serif UI font family for GPUI views on each desktop platform.
+pub const fn ui_font_family() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Segoe UI Variable Text"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        ".AppleSystemUIFont"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "Sans"
+    }
+}
+
+/// Screen-space rectangle in top-left screen coordinates (physical pixels on Windows/X11,
+/// points on macOS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenRect {
     pub left: i32,
@@ -53,7 +143,7 @@ pub enum PanelAnchor {
     FloatingWidget(ScreenRect),
 }
 
-/// Events emitted from native OS entry points (taskbar dock, tray icon, context menus)
+/// Events emitted from native OS entry points (taskbar dock, menu bar, tray icon, context menus)
 /// back into the GPUI app event loop.
 #[derive(Debug, Clone)]
 pub enum PlatformEvent {
@@ -71,7 +161,7 @@ pub enum PlatformEvent {
     QuitApp,
 }
 
-/// Snapshot of menu checkmarks and dock configuration shared with the native host.
+/// Snapshot of menu checkmarks, sync indicator, and dock configuration shared with the native host.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NativeHostState {
     pub metrics: TaskbarMetrics,
@@ -81,12 +171,17 @@ pub struct NativeHostState {
     pub floating_mode: FloatingWidgetMode,
     pub floating_auto_hide: bool,
     pub panel_visible: bool,
+    pub is_syncing: bool,
 }
 
-/// Cross-platform handle to the native taskbar/tray host.
+/// Cross-platform handle to the native taskbar / menu bar / tray host.
 pub struct PlatformHost {
     #[cfg(target_os = "windows")]
     inner: windows::WindowsPlatformHost,
+    #[cfg(target_os = "macos")]
+    inner: macos::MacPlatformHost,
+    #[cfg(target_os = "linux")]
+    inner: linux::LinuxPlatformHost,
 }
 
 impl PlatformHost {
@@ -100,7 +195,19 @@ impl PlatformHost {
             Ok(Self { inner })
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            let inner = macos::MacPlatformHost::start(initial, event_tx)?;
+            Ok(Self { inner })
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let inner = linux::LinuxPlatformHost::start(initial, event_tx)?;
+            Ok(Self { inner })
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         {
             let _ = (initial, event_tx);
             Ok(Self {})
@@ -108,31 +215,31 @@ impl PlatformHost {
     }
 
     pub fn update_state(&self, state: NativeHostState) {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         self.inner.update_state(state);
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         let _ = state;
     }
 
     pub fn show_context_menu_at(&self, x: i32, y: i32, anchor: PanelAnchor) {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         self.inner.show_context_menu_at(x, y, anchor);
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         let _ = (x, y, anchor);
     }
 
     pub fn show_notification(&self, title: String, body: String, severity: NotificationSeverity) {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         self.inner.show_notification(title, body, severity);
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         let _ = (title, body, severity);
     }
 
     pub fn shutdown(&self) {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         self.inner.shutdown();
     }
 }
@@ -140,6 +247,10 @@ impl PlatformHost {
 pub struct SingleInstanceGuard {
     #[cfg(target_os = "windows")]
     _inner: windows::autostart::SingleInstanceGuard,
+    #[cfg(target_os = "macos")]
+    _inner: macos::autostart::SingleInstanceGuard,
+    #[cfg(target_os = "linux")]
+    _inner: linux::autostart::SingleInstanceGuard,
 }
 
 impl SingleInstanceGuard {
@@ -149,10 +260,39 @@ impl SingleInstanceGuard {
             windows::autostart::SingleInstanceGuard::try_acquire().map(|inner| Self { _inner: inner })
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            macos::autostart::SingleInstanceGuard::try_acquire().map(|inner| Self { _inner: inner })
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            linux::autostart::SingleInstanceGuard::try_acquire().map(|inner| Self { _inner: inner })
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         {
             Some(Self {})
         }
+    }
+}
+
+pub fn primary_work_area() -> ScreenRect {
+    #[cfg(target_os = "windows")]
+    {
+        windows::theme::primary_monitor_work_area()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::panel_ext::primary_work_area()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::window_ext::primary_work_area()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        ScreenRect::new(0, 0, 1440, 900)
     }
 }
 
@@ -161,7 +301,15 @@ pub fn locate_agy_binary() -> Option<PathBuf> {
     {
         windows::pty_sync::locate_agy_binary()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::pty_sync::locate_agy_binary()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::pty_sync::locate_agy_binary()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         None
     }
@@ -170,6 +318,10 @@ pub fn locate_agy_binary() -> Option<PathBuf> {
 pub fn sweep_stale_sync_temp_dirs() {
     #[cfg(target_os = "windows")]
     windows::pty_sync::sweep_stale_sync_temp_dirs();
+    #[cfg(target_os = "macos")]
+    macos::pty_sync::sweep_stale_sync_temp_dirs();
+    #[cfg(target_os = "linux")]
+    linux::pty_sync::sweep_stale_sync_temp_dirs();
 }
 
 pub fn run_silent_agy_sync(
@@ -187,10 +339,45 @@ pub fn run_silent_agy_sync(
             timeout,
         )
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::pty_sync::run_silent_agy_sync(
+            snapshot_path,
+            user_settings_path,
+            app_executable,
+            timeout,
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::pty_sync::run_silent_agy_sync(
+            snapshot_path,
+            user_settings_path,
+            app_executable,
+            timeout,
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = (snapshot_path, user_settings_path, app_executable, timeout);
         SilentSyncOutcome::CliNotFound
+    }
+}
+
+/// Entry point for the self-hosted `--agy-sync-wrapper` watchdog subprocess on macOS & Linux.
+pub fn run_agy_sync_wrapper(args: &[String]) -> i32 {
+    #[cfg(target_os = "macos")]
+    {
+        macos::pty_sync::run_agy_sync_wrapper(args)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::pty_sync::run_agy_sync_wrapper(args)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = args;
+        0
     }
 }
 
@@ -199,7 +386,15 @@ pub fn scan_live_processes() -> Vec<LiveProcessInfo> {
     {
         windows::process_scan::scan_live_processes()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::process_scan::scan_live_processes()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::process_scan::scan_live_processes()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         Vec::new()
     }
@@ -210,7 +405,15 @@ pub fn terminate_live_process(pid: u32) -> Result<(), String> {
     {
         windows::process_scan::terminate_live_process(pid)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::process_scan::terminate_live_process(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::process_scan::terminate_live_process(pid)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = pid;
         Err("Not implemented on this OS".to_string())
@@ -222,7 +425,15 @@ pub fn is_system_light_app_theme() -> bool {
     {
         windows::theme::is_apps_light_theme()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::panel_ext::is_system_light_app_theme()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::window_ext::is_system_light_app_theme()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         false
     }
@@ -233,7 +444,15 @@ pub fn is_autostart_enabled() -> bool {
     {
         windows::autostart::is_autostart_enabled()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::autostart::is_autostart_enabled()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::autostart::is_autostart_enabled()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         false
     }
@@ -244,7 +463,15 @@ pub fn set_autostart_enabled(enabled: bool, exe_path: &Path) -> Result<(), Strin
     {
         windows::autostart::set_autostart_enabled(enabled, exe_path)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::autostart::set_autostart_enabled(enabled, exe_path)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::autostart::set_autostart_enabled(enabled, exe_path)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = (enabled, exe_path);
         Ok(())
@@ -256,7 +483,15 @@ pub fn pick_folder_dialog(title: &str) -> Option<PathBuf> {
     {
         windows::file_dialog::pick_folder_dialog(title)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::autostart::pick_folder_dialog(title)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::autostart::pick_folder_dialog(title)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = title;
         None

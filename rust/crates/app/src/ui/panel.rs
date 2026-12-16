@@ -41,15 +41,12 @@ impl MainPanelView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        #[cfg(target_os = "windows")]
-        {
-            let h = if state.read(cx).is_processes_expanded() {
-                PANEL_EXPANDED_HEIGHT_DIP
-            } else {
-                PANEL_HEIGHT_DIP
-            };
-            position_and_configure_panel_window(window, anchor, h);
-        }
+        let initial_h = if state.read(cx).is_processes_expanded() {
+            PANEL_EXPANDED_HEIGHT_DIP
+        } else {
+            PANEL_HEIGHT_DIP
+        };
+        let _ = position_and_configure_panel_window(window, anchor, initial_h);
 
         let state_sub = cx.observe(&state, |_, _, cx| {
             cx.notify();
@@ -88,21 +85,12 @@ impl MainPanelView {
     }
 
     pub fn apply_post_open_activation(&self, window: &Window, cx: &Context<Self>) -> Option<isize> {
-        #[cfg(target_os = "windows")]
-        {
-            let h = if self.state.read(cx).is_processes_expanded() {
-                PANEL_EXPANDED_HEIGHT_DIP
-            } else {
-                PANEL_HEIGHT_DIP
-            };
-            position_and_configure_panel_window(window, self.anchor, h)
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = (window, cx);
-            None
-        }
+        let h = if self.state.read(cx).is_processes_expanded() {
+            PANEL_EXPANDED_HEIGHT_DIP
+        } else {
+            PANEL_HEIGHT_DIP
+        };
+        position_and_configure_panel_window(window, self.anchor, h)
     }
 
     fn dispatch(&self, ev: PlatformEvent, cx: &mut Context<Self>) {
@@ -113,42 +101,78 @@ impl MainPanelView {
     }
 }
 
-#[cfg(target_os = "windows")]
 pub fn position_and_configure_panel_window(
     window: &Window,
     anchor: PanelAnchor,
     height_dip: f32,
 ) -> Option<isize> {
-    use platform::windows::theme::{monitor_dpi_for_point, smart_panel_position};
-    use platform::windows::window_ext::{
-        configure_frosted_panel, hwnd_from_raw, show_and_activate_panel,
-    };
-    use raw_window_handle::HasWindowHandle;
+    #[cfg(target_os = "windows")]
+    {
+        use platform::windows::theme::{monitor_dpi_for_point, smart_panel_position};
+        use platform::windows::window_ext::{
+            configure_frosted_panel, hwnd_from_raw, show_and_activate_panel,
+        };
+        use raw_window_handle::HasWindowHandle;
 
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return None;
-    };
-    let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
-        return None;
-    };
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return None;
+        };
+        let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
+            return None;
+        };
 
-    configure_frosted_panel(hwnd, true);
+        configure_frosted_panel(hwnd, true);
 
-    let (probe_x, probe_y) = match anchor {
-        PanelAnchor::TaskbarDock(r) | PanelAnchor::FloatingWidget(r) => {
-            (r.center_x(), r.center_y())
+        let (probe_x, probe_y) = match anchor {
+            PanelAnchor::TaskbarDock(r) | PanelAnchor::FloatingWidget(r) => {
+                (r.center_x(), r.center_y())
+            }
+            PanelAnchor::TrayPoint { x, y } => (x, y),
+        };
+        let dpi = monitor_dpi_for_point(probe_x, probe_y) as f32;
+        let scale = dpi / 96.0;
+        let w_px = (PANEL_WIDTH_DIP * scale).round() as i32;
+        let h_px = (height_dip * scale).round() as i32;
+        let margin_px = (10.0 * scale).round() as i32;
+
+        let (x, y) = smart_panel_position(anchor, w_px, h_px, margin_px);
+        show_and_activate_panel(hwnd, x, y, w_px, h_px);
+        return Some(hwnd.0 as isize);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use raw_window_handle::HasWindowHandle;
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            platform::macos::panel_ext::configure_and_position_panel(
+                handle.as_raw(),
+                anchor,
+                PANEL_WIDTH_DIP,
+                height_dip,
+            );
         }
-        PanelAnchor::TrayPoint { x, y } => (x, y),
-    };
-    let dpi = monitor_dpi_for_point(probe_x, probe_y) as f32;
-    let scale = dpi / 96.0;
-    let w_px = (PANEL_WIDTH_DIP * scale).round() as i32;
-    let h_px = (height_dip * scale).round() as i32;
-    let margin_px = (10.0 * scale).round() as i32;
+        return None;
+    }
 
-    let (x, y) = smart_panel_position(anchor, w_px, h_px, margin_px);
-    show_and_activate_panel(hwnd, x, y, w_px, h_px);
-    Some(hwnd.0 as isize)
+    #[cfg(target_os = "linux")]
+    {
+        use raw_window_handle::HasWindowHandle;
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            platform::linux::window_ext::configure_and_position_x11_panel(
+                handle.as_raw(),
+                anchor,
+                PANEL_WIDTH_DIP.round() as i32,
+                height_dip.round() as i32,
+            );
+        }
+        return None;
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (window, anchor, height_dip);
+        None
+    }
 }
 
 impl Render for MainPanelView {
@@ -262,7 +286,7 @@ impl Render for MainPanelView {
             .border_1()
             .border_color(Palette::panel_border())
             .text_color(Palette::text())
-            .font_family("Segoe UI Variable Text")
+            .font_family(platform::ui_font_family())
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -271,6 +295,8 @@ impl Render for MainPanelView {
                 snapshot.is_demo_data,
                 snapshot.quota.is_official_bridge_ready,
                 &snapshot.external_source_labels,
+                prefs.floating_widget_enabled,
+                cx,
             ))
             .child(body)
             .child(hairline())
@@ -285,6 +311,8 @@ impl MainPanelView {
         is_demo: bool,
         has_official_quota: bool,
         external_sources: &[String],
+        floating_enabled: bool,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let plan_label = compact_plan_tier_label(plan_tier);
         let badge_bg = if has_official_quota {
@@ -302,6 +330,10 @@ impl MainPanelView {
         };
 
         let ext_badge = external_sources.first().cloned();
+        let supports_floating = platform::desktop_capabilities().supports_floating_widget;
+        let on_toggle_floating = cx.listener(|this, _, _, cx| {
+            this.dispatch(PlatformEvent::ToggleFloatingWidget, cx);
+        });
 
         div()
             .flex_shrink_0()
@@ -352,17 +384,73 @@ impl MainPanelView {
             )
             .child(
                 div()
-                    .px(px(9.0))
-                    .h(px(20.0))
-                    .rounded_full()
-                    .bg(badge_bg)
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgba(0xFFFFFFFF))
-                    .child(plan_label),
+                    .gap(px(6.0))
+                    .when(supports_floating, |el| {
+                        el.child(
+                            div()
+                                .id("header-toggle-floating")
+                                .px(px(7.0))
+                                .h(px(20.0))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(if floating_enabled {
+                                    hex(0x4F8CFF, 0.22)
+                                } else {
+                                    Palette::control_surface()
+                                })
+                                .border_1()
+                                .border_color(if floating_enabled {
+                                    hex(0x4F8CFF, 0.50)
+                                } else {
+                                    rgba(0xFFFFFF16).into()
+                                })
+                                .hover(|s| s.bg(Palette::control_selected()))
+                                .on_mouse_down(MouseButton::Left, on_toggle_floating)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(3.5))
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if floating_enabled {
+                                    hex(0xC2DCFF, 1.0)
+                                } else {
+                                    Palette::tertiary()
+                                })
+                                .child(
+                                    div()
+                                        .w(px(5.0))
+                                        .h(px(5.0))
+                                        .rounded_full()
+                                        .bg(if floating_enabled {
+                                            Palette::accent()
+                                        } else {
+                                            Palette::tertiary()
+                                        }),
+                                )
+                                .child(if floating_enabled {
+                                    "浮层 开"
+                                } else {
+                                    "浮层 关"
+                                }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .px(px(9.0))
+                            .h(px(20.0))
+                            .rounded_full()
+                            .bg(badge_bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgba(0xFFFFFFFF))
+                            .child(plan_label),
+                    ),
             )
             .into_any_element()
     }
@@ -527,8 +615,7 @@ impl MainPanelView {
                     PANEL_HEIGHT_DIP
                 };
                 window.resize(gpui::size(px(PANEL_WIDTH_DIP), px(new_h)));
-                #[cfg(target_os = "windows")]
-                adjust_panel_height_keep_bottom(window, PANEL_WIDTH_DIP, new_h);
+                adjust_panel_height_on_toggle(window, PANEL_WIDTH_DIP, new_h);
             })
             .flex()
             .items_center()
@@ -1924,28 +2011,46 @@ fn token_col(label: &'static str, value: &str, dot_color: gpui::Hsla) -> AnyElem
         .into_any_element()
 }
 
-#[cfg(target_os = "windows")]
-fn adjust_panel_height_keep_bottom(window: &Window, w_dip: f32, new_h_dip: f32) {
-    use platform::windows::theme::monitor_work_area_for_point;
-    use platform::windows::window_ext::{
-        get_window_dpi, get_window_rect, hwnd_from_raw, set_window_rect_no_activate,
-    };
-    use raw_window_handle::HasWindowHandle;
+fn adjust_panel_height_on_toggle(window: &Window, w_dip: f32, new_h_dip: f32) {
+    #[cfg(target_os = "windows")]
+    {
+        use platform::windows::theme::monitor_work_area_for_point;
+        use platform::windows::window_ext::{
+            get_window_dpi, get_window_rect, hwnd_from_raw, set_window_rect_no_activate,
+        };
+        use raw_window_handle::HasWindowHandle;
 
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
-        return;
-    };
-    let Some(old) = get_window_rect(hwnd) else {
-        return;
-    };
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
+            return;
+        };
+        let Some(old) = get_window_rect(hwnd) else {
+            return;
+        };
 
-    let scale = get_window_dpi(hwnd) as f32 / 96.0;
-    let w_px = (w_dip * scale).round() as i32;
-    let h_px = (new_h_dip * scale).round() as i32;
-    let work = monitor_work_area_for_point(old.center_x(), old.center_y());
-    let new_top = (old.bottom - h_px).clamp(work.top + 8, (work.bottom - h_px - 8).max(work.top));
-    set_window_rect_no_activate(hwnd, old.left, new_top, w_px, h_px);
+        let scale = get_window_dpi(hwnd) as f32 / 96.0;
+        let w_px = (w_dip * scale).round() as i32;
+        let h_px = (new_h_dip * scale).round() as i32;
+        let work = monitor_work_area_for_point(old.center_x(), old.center_y());
+        let new_top =
+            (old.bottom - h_px).clamp(work.top + 8, (work.bottom - h_px - 8).max(work.top));
+        set_window_rect_no_activate(hwnd, old.left, new_top, w_px, h_px);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use raw_window_handle::HasWindowHandle;
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            platform::macos::panel_ext::adjust_panel_height_keep_top(
+                handle.as_raw(),
+                w_dip,
+                new_h_dip,
+            );
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = (window, w_dip, new_h_dip);
 }

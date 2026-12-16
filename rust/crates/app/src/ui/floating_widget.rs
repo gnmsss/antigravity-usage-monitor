@@ -145,6 +145,7 @@ impl FloatingWidgetView {
         self.tucked = tucked;
         #[cfg(target_os = "windows")]
         {
+            use platform::geometry::compute_tucked_origin;
             use platform::windows::theme::monitor_work_area_for_point;
             use platform::windows::window_ext::{
                 get_window_rect, hwnd_from_raw, move_window_no_activate,
@@ -164,22 +165,63 @@ impl FloatingWidgetView {
             let h = rect.height();
             let (rx, ry) = self.resting_origin_px;
             let work = monitor_work_area_for_point(rx + w / 2, ry + h / 2);
-
-            let (tx, ty) = if !tucked {
-                (rx, ry)
-            } else {
-                let peek = (w.min(h) / 3).clamp(14, 24);
-                match self.snap_edge {
-                    SnapEdge::Left => (work.left - w + peek, ry),
-                    SnapEdge::Right => (work.right - peek, ry),
-                    SnapEdge::Top => (rx, work.top - h + peek),
-                    SnapEdge::None => (rx, ry),
-                }
-            };
+            let (tx, ty) =
+                compute_tucked_origin((rx, ry), w, h, self.snap_edge, work, tucked);
             move_window_no_activate(hwnd, tx, ty);
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            use platform::geometry::compute_tucked_origin;
+            use platform::macos::panel_ext::{
+                get_window_rect, monitor_work_area_for_point, move_window,
+            };
+            use raw_window_handle::HasWindowHandle;
+
+            let Ok(handle) = HasWindowHandle::window_handle(window) else {
+                return;
+            };
+            let Some(rect) = get_window_rect(handle.as_raw()) else {
+                return;
+            };
+            let w = rect.width();
+            let h = rect.height();
+            let (rx, ry) = self.resting_origin_px;
+            let work = monitor_work_area_for_point(rx + w / 2, ry + h / 2);
+            let (tx, ty) =
+                compute_tucked_origin((rx, ry), w, h, self.snap_edge, work, tucked);
+            move_window(handle.as_raw(), tx, ty);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use platform::geometry::compute_tucked_origin;
+            use platform::linux::window_ext::{
+                get_x11_window_rect, move_x11_window, primary_work_area,
+            };
+            use raw_window_handle::HasWindowHandle;
+
+            let Ok(handle) = HasWindowHandle::window_handle(window) else {
+                return;
+            };
+            let Some(rect) = get_x11_window_rect(handle.as_raw()) else {
+                return;
+            };
+            let w = rect.width();
+            let h = rect.height();
+            let work = primary_work_area();
+            let (tx, ty) = compute_tucked_origin(
+                self.resting_origin_px,
+                w,
+                h,
+                self.snap_edge,
+                work,
+                tucked,
+            );
+            move_x11_window(handle.as_raw(), tx, ty);
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         let _ = window;
     }
 
@@ -245,6 +287,49 @@ impl FloatingWidgetView {
             }
         }
 
+        #[cfg(target_os = "macos")]
+        {
+            use platform::macos::panel_ext::{get_cursor_pos, get_window_rect};
+            use raw_window_handle::HasWindowHandle;
+
+            if let Ok(handle) = HasWindowHandle::window_handle(window) {
+                if let (Some(cursor), Some(rect)) =
+                    (get_cursor_pos(), get_window_rect(handle.as_raw()))
+                {
+                    self.drag = Some(DragSession {
+                        start_cursor_px: cursor,
+                        start_win_origin_px: (rect.left, rect.top),
+                        moved: false,
+                    });
+                }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use platform::linux::window_ext::{get_x11_cursor_pos, get_x11_window_rect};
+            use raw_window_handle::HasWindowHandle;
+
+            if let Ok(handle) = HasWindowHandle::window_handle(window) {
+                if let (Some(cursor), Some(rect)) =
+                    (get_x11_cursor_pos(), get_x11_window_rect(handle.as_raw()))
+                {
+                    self.drag = Some(DragSession {
+                        start_cursor_px: cursor,
+                        start_win_origin_px: (rect.left, rect.top),
+                        moved: false,
+                    });
+                } else {
+                    // Wayland LayerShell surface: click toggles panel directly.
+                    self.drag = Some(DragSession {
+                        start_cursor_px: (0, 0),
+                        start_win_origin_px: self.resting_origin_px,
+                        moved: false,
+                    });
+                }
+            }
+        }
+
         cx.notify();
     }
 
@@ -284,6 +369,52 @@ impl FloatingWidgetView {
             }
         }
 
+        #[cfg(target_os = "macos")]
+        {
+            use platform::macos::panel_ext::{get_cursor_pos, move_window};
+            use raw_window_handle::HasWindowHandle;
+
+            if let Some((cx_px, cy_px)) = get_cursor_pos() {
+                let dx = cx_px - drag.start_cursor_px.0;
+                let dy = cy_px - drag.start_cursor_px.1;
+                if !drag.moved && (dx * dx + dy * dy) >= 20 {
+                    drag.moved = true;
+                }
+                if drag.moved {
+                    let nx = drag.start_win_origin_px.0 + dx;
+                    let ny = drag.start_win_origin_px.1 + dy;
+                    if let Ok(handle) = HasWindowHandle::window_handle(window) {
+                        move_window(handle.as_raw(), nx, ny);
+                        self.resting_origin_px = (nx, ny);
+                    }
+                }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use platform::linux::window_ext::{get_x11_cursor_pos, move_x11_window};
+            use raw_window_handle::HasWindowHandle;
+
+            if let Ok(handle) = HasWindowHandle::window_handle(window) {
+                if platform::linux::window_ext::x11_window_from_raw(handle.as_raw()).is_some() {
+                    if let Some((cx_px, cy_px)) = get_x11_cursor_pos() {
+                        let dx = cx_px - drag.start_cursor_px.0;
+                        let dy = cy_px - drag.start_cursor_px.1;
+                        if !drag.moved && (dx * dx + dy * dy) >= 20 {
+                            drag.moved = true;
+                        }
+                        if drag.moved {
+                            let nx = drag.start_win_origin_px.0 + dx;
+                            let ny = drag.start_win_origin_px.1 + dy;
+                            move_x11_window(handle.as_raw(), nx, ny);
+                            self.resting_origin_px = (nx, ny);
+                        }
+                    }
+                }
+            }
+        }
+
         self.drag = Some(drag);
         let _ = cx;
     }
@@ -300,6 +431,7 @@ impl FloatingWidgetView {
 
         #[cfg(target_os = "windows")]
         {
+            use platform::geometry::snap_floating_rect_to_work_area;
             use platform::windows::theme::monitor_work_area_for_point;
             use platform::windows::window_ext::{
                 get_window_rect, hwnd_from_raw, move_window_no_activate, release_mouse_capture,
@@ -319,7 +451,6 @@ impl FloatingWidgetView {
             };
 
             if !drag.moved {
-                // Click -> toggle GPUI frosted main panel positioned near this widget.
                 let anchor = PanelAnchor::FloatingWidget(rect);
                 let state = self.state.clone();
                 cx.defer(move |cx| {
@@ -328,36 +459,8 @@ impl FloatingWidgetView {
                 return;
             }
 
-            // Drag finished -> clamp to active monitor work area and detect edge snap.
-            let w = rect.width();
-            let h = rect.height();
             let work = monitor_work_area_for_point(rect.center_x(), rect.center_y());
-            let snap_threshold = 28;
-            let margin = 6;
-
-            let mut final_x = rect
-                .left
-                .clamp(work.left + margin, (work.right - w - margin).max(work.left));
-            let mut final_y = rect
-                .top
-                .clamp(work.top + margin, (work.bottom - h - margin).max(work.top));
-
-            let dist_left = (rect.left - work.left).abs();
-            let dist_right = (work.right - rect.right).abs();
-            let dist_top = (rect.top - work.top).abs();
-
-            let edge = if dist_left <= snap_threshold && dist_left <= dist_right {
-                final_x = work.left;
-                SnapEdge::Left
-            } else if dist_right <= snap_threshold {
-                final_x = work.right - w;
-                SnapEdge::Right
-            } else if dist_top <= snap_threshold {
-                final_y = work.top;
-                SnapEdge::Top
-            } else {
-                SnapEdge::None
-            };
+            let ((final_x, final_y), edge) = snap_floating_rect_to_work_area(rect, work, 28, 6);
 
             self.snap_edge = edge;
             self.resting_origin_px = (final_x, final_y);
@@ -371,6 +474,97 @@ impl FloatingWidgetView {
 
             if edge != SnapEdge::None {
                 self.schedule_edge_tuck(window, cx);
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            use platform::geometry::snap_floating_rect_to_work_area;
+            use platform::macos::panel_ext::{
+                get_window_rect, monitor_work_area_for_point, move_window,
+            };
+            use raw_window_handle::HasWindowHandle;
+
+            let Ok(handle) = HasWindowHandle::window_handle(window) else {
+                return;
+            };
+            let Some(rect) = get_window_rect(handle.as_raw()) else {
+                return;
+            };
+
+            if !drag.moved {
+                let anchor = PanelAnchor::FloatingWidget(rect);
+                let state = self.state.clone();
+                cx.defer(move |cx| {
+                    handle_platform_event(&state, PlatformEvent::TogglePanel(anchor), cx);
+                });
+                return;
+            }
+
+            let work = monitor_work_area_for_point(rect.center_x(), rect.center_y());
+            let ((final_x, final_y), edge) = snap_floating_rect_to_work_area(rect, work, 24, 6);
+
+            self.snap_edge = edge;
+            self.resting_origin_px = (final_x, final_y);
+            move_window(handle.as_raw(), final_x, final_y);
+
+            self.state.update(cx, |s, _| {
+                s.prefs.floating_origin_px = Some((final_x, final_y));
+                s.prefs.floating_snap_edge = edge;
+                s.persist_preferences();
+            });
+
+            if edge != SnapEdge::None {
+                self.schedule_edge_tuck(window, cx);
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use platform::geometry::snap_floating_rect_to_work_area;
+            use platform::linux::window_ext::{
+                get_x11_window_rect, move_x11_window, primary_work_area,
+            };
+            use raw_window_handle::HasWindowHandle;
+
+            let Ok(handle) = HasWindowHandle::window_handle(window) else {
+                return;
+            };
+
+            if let Some(rect) = get_x11_window_rect(handle.as_raw()) {
+                if !drag.moved {
+                    let anchor = PanelAnchor::FloatingWidget(rect);
+                    let state = self.state.clone();
+                    cx.defer(move |cx| {
+                        handle_platform_event(&state, PlatformEvent::TogglePanel(anchor), cx);
+                    });
+                    return;
+                }
+                let work = primary_work_area();
+                let ((final_x, final_y), edge) = snap_floating_rect_to_work_area(rect, work, 28, 6);
+                self.snap_edge = edge;
+                self.resting_origin_px = (final_x, final_y);
+                move_x11_window(handle.as_raw(), final_x, final_y);
+                self.state.update(cx, |s, _| {
+                    s.prefs.floating_origin_px = Some((final_x, final_y));
+                    s.prefs.floating_snap_edge = edge;
+                    s.persist_preferences();
+                });
+                if edge != SnapEdge::None {
+                    self.schedule_edge_tuck(window, cx);
+                }
+            } else {
+                // Wayland LayerShell surface: left click opens/closes panel.
+                let work = primary_work_area();
+                let anchor = PanelAnchor::TrayPoint {
+                    x: work.right - 200,
+                    y: work.top + 16,
+                };
+                let state = self.state.clone();
+                cx.defer(move |cx| {
+                    handle_platform_event(&state, PlatformEvent::TogglePanel(anchor), cx);
+                });
+                return;
             }
         }
 
@@ -402,7 +596,36 @@ impl FloatingWidgetView {
                 .show_context_menu_at(cx_px, cy_px, anchor);
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            use platform::macos::panel_ext::{get_cursor_pos, get_window_rect};
+            use raw_window_handle::HasWindowHandle;
+
+            let (cx_px, cy_px) = get_cursor_pos().unwrap_or((0, 0));
+            let anchor = HasWindowHandle::window_handle(window)
+                .ok()
+                .and_then(|h| get_window_rect(h.as_raw()))
+                .map(PanelAnchor::FloatingWidget)
+                .unwrap_or(PanelAnchor::TrayPoint { x: cx_px, y: cy_px });
+
+            self.state
+                .read(cx)
+                .host
+                .show_context_menu_at(cx_px, cy_px, anchor);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let _ = window;
+            // Right-click on Linux floating widget toggles compact Ball <-> Capsule mode.
+            let next_mode = self.state.read(cx).prefs.floating_mode.toggled();
+            let state = self.state.clone();
+            cx.defer(move |cx| {
+                handle_platform_event(&state, PlatformEvent::SetFloatingMode(next_mode), cx);
+            });
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         let _ = (window, cx);
     }
 }
@@ -430,7 +653,6 @@ impl Render for FloatingWidgetView {
             let (nw, nh) = target_size;
             window.defer(cx, move |window, _| {
                 window.resize(gpui::size(px(nw), px(nh)));
-                #[cfg(target_os = "windows")]
                 reposition_after_mode_switch(window, nw, nh);
             });
         }
@@ -456,7 +678,7 @@ impl Render for FloatingWidgetView {
             .size_full()
             .bg(transparent_black())
             .cursor_pointer()
-            .font_family("Segoe UI Variable Text")
+            .font_family(platform::ui_font_family())
             .text_color(Palette::text())
             .on_hover(cx.listener(|this, &inside, window, cx| {
                 this.hovered = inside;
@@ -702,7 +924,96 @@ fn init_floating_window_platform(
     ((x, y), edge)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn init_floating_window_platform(
+    window: &Window,
+    w_dip: f32,
+    h_dip: f32,
+    saved_origin: Option<(i32, i32)>,
+    saved_edge: SnapEdge,
+) -> ((i32, i32), SnapEdge) {
+    use platform::macos::panel_ext::{
+        configure_floating_window, monitor_work_area_for_point, primary_work_area, set_window_rect,
+    };
+    use raw_window_handle::HasWindowHandle;
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return ((0, 0), SnapEdge::None);
+    };
+    configure_floating_window(handle.as_raw());
+
+    let work = match saved_origin {
+        Some((x, y)) => monitor_work_area_for_point(x, y),
+        None => primary_work_area(),
+    };
+    let w_i = w_dip.round() as i32;
+    let h_i = h_dip.round() as i32;
+    let (x, y) = match saved_origin {
+        Some((sx, sy)) => (
+            sx.clamp(work.left, (work.right - w_i).max(work.left)),
+            sy.clamp(work.top, (work.bottom - h_i).max(work.top)),
+        ),
+        None => (
+            (work.right - w_i - 20).max(work.left),
+            (work.top + (work.height() as f32 * 0.24).round() as i32)
+                .clamp(work.top + 16, (work.bottom - h_i - 16).max(work.top)),
+        ),
+    };
+    set_window_rect(handle.as_raw(), x, y, w_dip, h_dip);
+    let edge = if saved_origin.is_some() {
+        saved_edge
+    } else {
+        SnapEdge::None
+    };
+    ((x, y), edge)
+}
+
+#[cfg(target_os = "linux")]
+fn init_floating_window_platform(
+    window: &Window,
+    w_dip: f32,
+    h_dip: f32,
+    saved_origin: Option<(i32, i32)>,
+    saved_edge: SnapEdge,
+) -> ((i32, i32), SnapEdge) {
+    use platform::linux::window_ext::{
+        configure_x11_floating_window, primary_work_area, set_x11_window_rect, x11_window_from_raw,
+    };
+    use raw_window_handle::HasWindowHandle;
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return (saved_origin.unwrap_or((120, 120)), saved_edge);
+    };
+    if x11_window_from_raw(handle.as_raw()).is_none() {
+        // Wayland LayerShell manages anchor/margin natively.
+        return (saved_origin.unwrap_or((120, 120)), saved_edge);
+    }
+
+    configure_x11_floating_window(handle.as_raw());
+    let work = primary_work_area();
+    let w_i = w_dip.round() as i32;
+    let h_i = h_dip.round() as i32;
+    let (x, y) = match saved_origin {
+        Some((sx, sy)) => (
+            sx.clamp(work.left, (work.right - w_i).max(work.left)),
+            sy.clamp(work.top, (work.bottom - h_i).max(work.top)),
+        ),
+        None => (
+            (work.right - w_i - 20).max(work.left),
+            (work.top + (work.height() as f32 * 0.24).round() as i32)
+                .clamp(work.top + 16, (work.bottom - h_i - 16).max(work.top)),
+        ),
+    };
+    set_x11_window_rect(handle.as_raw(), x, y, w_i, h_i);
+    let edge = if saved_origin.is_some() {
+        saved_edge
+    } else {
+        SnapEdge::None
+    };
+    ((x, y), edge)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 fn init_floating_window_platform(
     _window: &Window,
     _w_dip: f32,
@@ -713,38 +1024,96 @@ fn init_floating_window_platform(
     (saved_origin.unwrap_or((120, 120)), saved_edge)
 }
 
-#[cfg(target_os = "windows")]
 pub fn reposition_after_mode_switch(window: &Window, new_w_dip: f32, new_h_dip: f32) {
-    use platform::windows::theme::monitor_work_area_for_point;
-    use platform::windows::window_ext::{
-        get_window_dpi, get_window_rect, hwnd_from_raw, set_window_rect_no_activate,
-    };
-    use raw_window_handle::HasWindowHandle;
+    #[cfg(target_os = "windows")]
+    {
+        use platform::windows::theme::monitor_work_area_for_point;
+        use platform::windows::window_ext::{
+            get_window_dpi, get_window_rect, hwnd_from_raw, set_window_rect_no_activate,
+        };
+        use raw_window_handle::HasWindowHandle;
 
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
-        return;
-    };
-    let Some(old) = get_window_rect(hwnd) else {
-        return;
-    };
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
+            return;
+        };
+        let Some(old) = get_window_rect(hwnd) else {
+            return;
+        };
 
-    let scale = get_window_dpi(hwnd) as f32 / 96.0;
-    let new_w = (new_w_dip * scale).round() as i32;
-    let new_h = (new_h_dip * scale).round() as i32;
-    let work = monitor_work_area_for_point(old.center_x(), old.center_y());
+        let scale = get_window_dpi(hwnd) as f32 / 96.0;
+        let new_w = (new_w_dip * scale).round() as i32;
+        let new_h = (new_h_dip * scale).round() as i32;
+        let work = monitor_work_area_for_point(old.center_x(), old.center_y());
 
-    // Keep right-aligned if near right half of screen, left-aligned otherwise.
-    let raw_x = if old.center_x() >= work.center_x() {
-        old.right - new_w
-    } else {
-        old.left
-    };
-    let raw_y = old.center_y() - new_h / 2;
+        let raw_x = if old.center_x() >= work.center_x() {
+            old.right - new_w
+        } else {
+            old.left
+        };
+        let raw_y = old.center_y() - new_h / 2;
 
-    let clamped_x = raw_x.clamp(work.left, (work.right - new_w).max(work.left));
-    let clamped_y = raw_y.clamp(work.top, (work.bottom - new_h).max(work.top));
-    set_window_rect_no_activate(hwnd, clamped_x, clamped_y, new_w, new_h);
+        let clamped_x = raw_x.clamp(work.left, (work.right - new_w).max(work.left));
+        let clamped_y = raw_y.clamp(work.top, (work.bottom - new_h).max(work.top));
+        set_window_rect_no_activate(hwnd, clamped_x, clamped_y, new_w, new_h);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use platform::macos::panel_ext::{
+            get_window_rect, monitor_work_area_for_point, set_window_rect,
+        };
+        use raw_window_handle::HasWindowHandle;
+
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let Some(old) = get_window_rect(handle.as_raw()) else {
+            return;
+        };
+        let new_w = new_w_dip.round() as i32;
+        let new_h = new_h_dip.round() as i32;
+        let work = monitor_work_area_for_point(old.center_x(), old.center_y());
+        let raw_x = if old.center_x() >= work.center_x() {
+            old.right - new_w
+        } else {
+            old.left
+        };
+        let raw_y = old.center_y() - new_h / 2;
+        let clamped_x = raw_x.clamp(work.left, (work.right - new_w).max(work.left));
+        let clamped_y = raw_y.clamp(work.top, (work.bottom - new_h).max(work.top));
+        set_window_rect(handle.as_raw(), clamped_x, clamped_y, new_w_dip, new_h_dip);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use platform::linux::window_ext::{
+            get_x11_window_rect, primary_work_area, set_x11_window_rect,
+        };
+        use raw_window_handle::HasWindowHandle;
+
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let Some(old) = get_x11_window_rect(handle.as_raw()) else {
+            return;
+        };
+        let new_w = new_w_dip.round() as i32;
+        let new_h = new_h_dip.round() as i32;
+        let work = primary_work_area();
+        let raw_x = if old.center_x() >= work.center_x() {
+            old.right - new_w
+        } else {
+            old.left
+        };
+        let raw_y = old.center_y() - new_h / 2;
+        let clamped_x = raw_x.clamp(work.left, (work.right - new_w).max(work.left));
+        let clamped_y = raw_y.clamp(work.top, (work.bottom - new_h).max(work.top));
+        set_x11_window_rect(handle.as_raw(), clamped_x, clamped_y, new_w, new_h);
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let _ = (window, new_w_dip, new_h_dip);
 }

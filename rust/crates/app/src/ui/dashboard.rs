@@ -98,8 +98,7 @@ impl DashboardWindowView {
             .prefs
             .theme
             .resolve_is_light(platform::is_system_light_app_theme());
-        #[cfg(target_os = "windows")]
-        configure_windows_dashboard_chrome(window, initial_dark);
+        configure_platform_dashboard_chrome(window, initial_dark);
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -199,31 +198,57 @@ impl DashboardWindowView {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn configure_windows_dashboard_chrome(window: &Window, dark_mode: bool) {
-    use platform::windows::window_ext::{
-        hwnd_from_raw, set_immersive_dark_titlebar, set_window_app_icon,
-    };
-    use raw_window_handle::HasWindowHandle;
+fn configure_platform_dashboard_chrome(window: &Window, dark_mode: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use platform::windows::window_ext::{
+            hwnd_from_raw, set_immersive_dark_titlebar, set_window_app_icon,
+        };
+        use raw_window_handle::HasWindowHandle;
 
-    if let Ok(handle) = HasWindowHandle::window_handle(window) {
-        if let Some(hwnd) = hwnd_from_raw(handle.as_raw()) {
-            set_immersive_dark_titlebar(hwnd, dark_mode);
-            set_window_app_icon(hwnd);
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            if let Some(hwnd) = hwnd_from_raw(handle.as_raw()) {
+                set_immersive_dark_titlebar(hwnd, dark_mode);
+                set_window_app_icon(hwnd);
+            }
         }
     }
+
+    #[cfg(target_os = "macos")]
+    {
+        use raw_window_handle::HasWindowHandle;
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            platform::macos::panel_ext::set_window_dark_appearance(handle.as_raw(), dark_mode);
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = (window, dark_mode);
 }
 
-#[cfg(target_os = "windows")]
-fn sync_windows_titlebar_dark(window: &Window, dark_mode: bool) {
-    use platform::windows::window_ext::{hwnd_from_raw, set_immersive_dark_titlebar};
-    use raw_window_handle::HasWindowHandle;
+fn sync_platform_titlebar_dark(window: &Window, dark_mode: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use platform::windows::window_ext::{hwnd_from_raw, set_immersive_dark_titlebar};
+        use raw_window_handle::HasWindowHandle;
 
-    if let Ok(handle) = HasWindowHandle::window_handle(window) {
-        if let Some(hwnd) = hwnd_from_raw(handle.as_raw()) {
-            set_immersive_dark_titlebar(hwnd, dark_mode);
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            if let Some(hwnd) = hwnd_from_raw(handle.as_raw()) {
+                set_immersive_dark_titlebar(hwnd, dark_mode);
+            }
         }
     }
+
+    #[cfg(target_os = "macos")]
+    {
+        use raw_window_handle::HasWindowHandle;
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            platform::macos::panel_ext::set_window_dark_appearance(handle.as_raw(), dark_mode);
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = (window, dark_mode);
 }
 
 fn child_to_flat_session(parent: &SessionUsageItem, ch: &SessionChildItem) -> SessionUsageItem {
@@ -327,8 +352,7 @@ impl Render for DashboardWindowView {
         let want_dark_titlebar = !is_light;
         if self.last_titlebar_dark != Some(want_dark_titlebar) {
             self.last_titlebar_dark = Some(want_dark_titlebar);
-            #[cfg(target_os = "windows")]
-            sync_windows_titlebar_dark(window, want_dark_titlebar);
+            sync_platform_titlebar_dark(window, want_dark_titlebar);
         }
         let c = DashColors::new(is_light);
 
@@ -359,7 +383,7 @@ impl Render for DashboardWindowView {
             .size_full()
             .bg(c.window_bg)
             .text_color(c.text)
-            .font_family("Segoe UI Variable Text")
+            .font_family(platform::ui_font_family())
             .flex()
             .flex_col()
             .overflow_hidden()
