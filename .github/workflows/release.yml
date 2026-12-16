@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.7.0)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -11,7 +17,7 @@ permissions:
 jobs:
   build-swift-macos:
     name: Build Swift macOS & Antigravity Plugin
-    runs-on: macos-26
+    runs-on: macos-15-intel
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
@@ -22,7 +28,7 @@ jobs:
       - name: Extract version from tag
         id: version
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -112,7 +118,7 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = "${{ inputs.tag || github.ref_name }}"
           $ver = $tag.TrimStart('v', 'V')
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
@@ -145,8 +151,8 @@ jobs:
             rust/dist/*-setup.exe
 
   build-rust-macos:
-    name: Build Rust Desktop (macOS arm64)
-    runs-on: macos-latest
+    name: Build Rust Desktop (macOS arm64 & x64)
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -154,7 +160,7 @@ jobs:
       - name: Extract version from tag
         id: version
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -162,19 +168,26 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Cargo workspace
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "rust -> target"
 
-      - name: Build & package macOS Rust .zip and .dmg
+      - name: Run Rust workspace unit & shared contract tests
+        working-directory: rust
+        run: cargo test --workspace
+
+      - name: Build & package macOS Rust arm64 and x64 (.zip and .dmg)
         env:
           APP_VERSION: ${{ steps.version.outputs.version }}
+          SKIP_TESTS: "1"
           BUILD_DMG: "1"
         run: |
           chmod +x rust/packaging/macos/build-app.sh
-          ./rust/packaging/macos/build-app.sh
+          CARGO_TARGET=aarch64-apple-darwin ./rust/packaging/macos/build-app.sh
+          CARGO_TARGET=x86_64-apple-darwin ./rust/packaging/macos/build-app.sh
 
       - name: Upload Rust macOS artifacts
         uses: actions/upload-artifact@v4
@@ -194,7 +207,7 @@ jobs:
       - name: Extract version from tag
         id: version
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -260,35 +273,38 @@ jobs:
           merge-multiple: true
 
       - name: Compute unified SHA256SUMS.txt
+        shell: bash
         run: |
+          shopt -s nullglob
           (cd dist && sha256sum *.dmg *.zip *.exe *.tar.gz > SHA256SUMS.txt)
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.build-swift-macos.outputs.tag }}
           VERSION: ${{ needs.build-swift-macos.outputs.version }}
         run: |
+          shopt -s nullglob
           chmod +x Scripts/release-notes.sh
           ZIP_SHA="$(grep "AntigravityUsageMonitor-${VERSION}-macOS-arm64\.zip$" dist/SHA256SUMS.txt | awk '{print $1}' || true)"
-          if Scripts/release-notes.sh "$VERSION" "$ZIP_SHA" > release-notes.md; then
+          EXTRA_FLAGS=()
+          if [[ "$TAG" == *-* ]]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+          ASSETS=(dist/*.dmg dist/*.zip dist/*.exe dist/*.tar.gz dist/SHA256SUMS.txt)
+          if bash Scripts/release-notes.sh "$VERSION" "$ZIP_SHA" > release-notes.md; then
             gh release create "$TAG" \
-              dist/*.dmg \
-              dist/*.zip \
-              dist/*.exe \
-              dist/*.tar.gz \
-              dist/SHA256SUMS.txt \
+              "${ASSETS[@]}" \
+              "${EXTRA_FLAGS[@]}" \
               --title "Antigravity Usage Monitor ${TAG}" \
               --notes-file release-notes.md
           else
             gh release create "$TAG" \
-              dist/*.dmg \
-              dist/*.zip \
-              dist/*.exe \
-              dist/*.tar.gz \
-              dist/SHA256SUMS.txt \
+              "${ASSETS[@]}" \
+              "${EXTRA_FLAGS[@]}" \
               --title "Antigravity Usage Monitor ${TAG}" \
               --generate-notes
           fi

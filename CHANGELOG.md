@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-17
+
+### Added
+
+- **Pure Rust + GPUI native cross-platform desktop client (Windows / macOS / Linux)**
+  - Introduces the zero-runtime `rust/` workspace (`usage-core`, `platform`, `app`) while keeping the original upstream [cassianpan/antigravity-usage-monitor](https://github.com/cassianpan/antigravity-usage-monitor) Swift 6 macOS app and Antigravity MCP plugin fully intact, sharing 100% parity on pricing catalogs, collaboration topology merging, routing-anomaly detection, and official quota safe-pace math.
+  - Preserves strict data-source separation and privacy boundaries: official quota percentages come exclusively from the reversible `agy` CLI `statusLine` bridge snapshot (never fabricated), and local analytics perform read-only parsing of `transcript.jsonl`, `UsageLedger`, and SQLite metadata/enums without ever reading conversation content, sniffing traffic, or calling undocumented endpoints.
+- **Native desktop integration across all three OSes**
+  - **Windows 11/10**: DLL-injection-free Direct2D/DirectWrite dual-row taskbar dock (adaptive light/dark + horizontal offset adjustment), system tray icon, desktop floating capsule & ball (edge auto-tuck + explicit show/hide toggle), ConPTY + Win32 Job Object zero-orphan silent quota sync, portable `.zip`, and per-user NSIS installer (`-setup.exe`).
+  - **macOS 15+ (Apple Silicon & Intel)**: Pure menu-bar client with 2x Retina CoreGraphics rendering (tilted 4-point star spin, breathing agent dot, dual-row metrics; desktop floating widget intentionally omitted on macOS), `openpty` + `kqueue` watchdog sync, `SMAppService`/LaunchAgent login items, `UNUserNotificationCenter` alerts, and both `arm64` & `x64` `.dmg`/`.zip` packages.
+  - **Linux (X11 / Wayland)**: D-Bus `StatusNotifierItem` with `X-Ayatana-Label` live top-bar text, `--bar-json` CLI output for Waybar & KDE Plasma 6 Plasmoid, X11/Wayland floating widget (graceful top-bar fallback on GNOME Wayland), `openpty` + `PR_SET_PDEATHSIG` sync, and `.tar.gz` archive.
+- **Light/Dark themes, explicit floating-widget toggle, and 3-OS visual CI screenshots**
+  - Full Light & Dark theme support (plus follow-system) across the popup panel, Settings Center, fullscreen analytics Dashboard, and native window titlebars.
+  - Dedicated show/hide controls for the desktop floating widget across Settings (`[ Show | Hide ]`), the main panel header pill, and native context menus.
+  - Built-in `--screenshot-dir <dir>` and `--theme dark|light` visual capture mode with offline `index.html` comparison gallery, wired into 3-OS GitHub Actions CI & Release workflows.
+
 ## [0.6.4] - 2026-12-16
 
 ### Added

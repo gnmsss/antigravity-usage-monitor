@@ -1,13 +1,13 @@
 ; Antigravity Usage Monitor — Per-User Windows NSIS Installer
 ; Requires no Administrator privileges (installs into %LOCALAPPDATA%\AntigravityUsageMonitor).
 ; Build via:
-;   makensis /DAPP_VERSION=0.7.0-alpha.1 /DEXE_PATH=..\..\target\release\antigravity-usage-monitor.exe /DOUT_FILE=..\..\dist\AntigravityUsageMonitor-setup.exe installer.nsi
+;   makensis /DAPP_VERSION=0.7.0 /DEXE_PATH=..\..\target\release\antigravity-usage-monitor.exe /DOUT_FILE=..\..\dist\AntigravityUsageMonitor-setup.exe installer.nsi
 
 Unicode true
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.7.0-alpha.1"
+  !define APP_VERSION "0.7.0"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "..\..\target\release\antigravity-usage-monitor.exe"

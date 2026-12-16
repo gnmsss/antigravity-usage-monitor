@@ -7,6 +7,22 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-17
+
+### 新增
+
+- **纯 Rust + GPUI 原生跨平台桌面客户端（Windows / macOS / Linux）**
+  - 在完整保留上游 [cassianpan/antigravity-usage-monitor](https://github.com/cassianpan/antigravity-usage-monitor) 原版 macOS Swift 6 客户端与 Antigravity MCP 插件的前提下，新增零第三方运行时的 `rust/` 工作区（`usage-core`、`platform`、`app`），与原仓 100% 共享定价表、协作拓扑归并、模型路由异常检测与官方配额安全配速线契约。
+  - 严格坚守隐私与口径红线：官方配额仅来源于 `agy` CLI 官方 `statusLine` 桥接快照（绝不伪造百分比），本地统计仅只读解析 `transcript.jsonl`、`UsageLedger` 与只读 SQLite 元数据/枚举（绝不读取对话正文、绝不做抓包或调用未公开接口）。
+- **三端原生桌面集成**
+  - **Windows 11/10**：免 DLL 注入 Direct2D/DirectWrite 任务栏双行嵌入条（深浅主题自适应 + 水平偏移微调）、系统托盘图标、桌面悬浮胶囊 / 悬浮球（贴边自动半隐藏 + 独立显隐开关）、ConPTY + Win32 Job Object 零残留后台静默同步、便携版 `.zip` 与免管理员权限 NSIS 安装包（`-setup.exe`）。
+  - **macOS 15+（Apple Silicon & Intel）**：纯菜单栏客户端（2x Retina CoreGraphics 四芒星旋转 + 呼吸灯 + 双行指标，去除桌面悬浮层保持菜单栏纯净体验）、`openpty` + `kqueue` 零残留后台同步、`SMAppService`/LaunchAgent 登录项、`UNUserNotificationCenter` 通知，并同步提供 Apple Silicon（`arm64`）与 Intel（`x64`）`.dmg`/`.zip` 包。
+  - **Linux（X11 / Wayland）**：D-Bus `StatusNotifierItem`（支持 `X-Ayatana-Label` 顶栏实时文字）、`--bar-json` 供 Waybar / KDE Plasma 6 集成、X11/Wayland 桌面悬浮层（GNOME Wayland 自动降级为顶栏文字）、`openpty` + `PR_SET_PDEATHSIG` 静默同步与 `.tar.gz` 便携包。
+- **深浅双主题、独立悬浮层显隐控制与三端 CI 视觉回归截图**
+  - 主概览弹窗、设置中心与全屏详情仪表盘全面支持深 / 浅双主题及跟随系统外观，并与原生窗口标题栏联动。
+  - 新增桌面悬浮层独立显隐开关（设置中心 `[ 显示 | 隐藏 ]` 分段控制、主面板顶栏 `浮层 开/关` 快捷胶囊及任务栏/托盘右键菜单同步）。
+  - 新增 `--screenshot-dir <dir>` 与 `--theme dark|light` 进程内视觉截图模式与离线 `index.html` 对比页，接入 GitHub Actions 三端自动构建、打包与截图 Artifact 归档。
+
 ## [0.6.4] - 2026-12-16
 
 ### 新增

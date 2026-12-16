@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "antigravity-usage-monitor"
-version = "0.7.0-alpha.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3781,7 +3781,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platform"
-version = "0.7.0-alpha.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5242,7 +5242,7 @@ dependencies = [
 
 [[package]]
 name = "usage-core"
-version = "0.7.0-alpha.1"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "libc",
