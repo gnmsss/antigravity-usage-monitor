@@ -1,0 +1,24 @@
+[package]
+name = "antigravity-usage-monitor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "antigravity-usage-monitor"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-channel.workspace = true
+chrono.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+log.workspace = true
+platform = { path = "../platform" }
+raw-window-handle.workspace = true
+serde_json.workspace = true
+usage-core = { path = "../usage-core" }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

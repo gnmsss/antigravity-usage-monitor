@@ -8,3 +8,6 @@ dist/
 DerivedData/
 xcuserdata/
 *.xcuserstate
+rust/target/
+rust/dist/
+

@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/usage-core",
+    "crates/platform",
+    "crates/app",
+]
+
+[workspace.package]
+version = "0.7.0-alpha.1"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1.0"
+async-channel = "2.5"
+chrono = { version = "0.4", features = ["clock", "std"] }
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+log = "0.4"
+raw-window-handle = "0.6.2"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11"
+windows = "0.62"

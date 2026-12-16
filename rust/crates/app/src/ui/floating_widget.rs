@@ -1,0 +1,750 @@
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, Context, Entity, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Render, Subscription, Window, div, prelude::*, px, transparent_black,
+};
+use platform::{PanelAnchor, PlatformEvent};
+use usage_core::{FloatingWidgetMode, SnapEdge};
+
+use crate::state::{AppState, handle_platform_event};
+use crate::theme::{Palette, hex};
+use crate::ui::star_icon::{four_point_star, quota_ring_canvas};
+
+pub const BALL_SIZE_DIP: f32 = 56.0;
+pub const CAPSULE_HEIGHT_DIP: f32 = 38.0;
+
+pub fn floating_window_size_dip(
+    mode: FloatingWidgetMode,
+    metrics: &usage_core::TaskbarMetrics,
+) -> (f32, f32) {
+    match mode {
+        FloatingWidgetMode::Ball => (BALL_SIZE_DIP, BALL_SIZE_DIP),
+        FloatingWidgetMode::Capsule => (capsule_width_dip_for_metrics(metrics), CAPSULE_HEIGHT_DIP),
+    }
+}
+
+pub fn capsule_width_dip_for_metrics(metrics: &usage_core::TaskbarMetrics) -> f32 {
+    let show_agents = metrics.show_running_agents && metrics.running_agents > 0;
+    let mut w = 40.0f32; // outer margin + pill horizontal padding + 14px star
+    if show_agents {
+        let digits = metrics.running_agents.to_string().len() as f32;
+        w += 18.0 + digits * 6.8;
+    }
+    if !metrics.columns.is_empty() {
+        w += 8.0; // gap after star/agent cluster
+    }
+    for (idx, col) in metrics.columns.iter().enumerate() {
+        if idx > 0 {
+            w += 14.0; // separator dot + gaps
+        }
+        let label_w = if col.short_label.is_empty() {
+            0.0
+        } else {
+            col.short_label
+                .chars()
+                .map(|c| if c.is_ascii() { 7.0 } else { 11.5 })
+                .sum::<f32>()
+                + 4.0
+        };
+        let val_w = col.value.chars().count() as f32 * 7.4;
+        w += (label_w + val_w).max(24.0);
+    }
+    let rounded = (w.clamp(46.0, 410.0) / 2.0).ceil() * 2.0;
+    rounded
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DragSession {
+    start_cursor_px: (i32, i32),
+    start_win_origin_px: (i32, i32),
+    moved: bool,
+}
+
+pub struct FloatingWidgetView {
+    state: Entity<AppState>,
+    hovered: bool,
+    tucked: bool,
+    drag: Option<DragSession>,
+    snap_edge: SnapEdge,
+    /// Un-tucked resting top-left physical position.
+    resting_origin_px: (i32, i32),
+    last_applied_size_dip: (f32, f32),
+    tuck_generation: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl FloatingWidgetView {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (initial_prefs, initial_metrics) = {
+            let s = state.read(cx);
+            (s.prefs.clone(), s.snapshot.taskbar_metrics_with_prefs(&s.prefs))
+        };
+        let mode = initial_prefs.floating_mode;
+        let (w_dip, h_dip) = floating_window_size_dip(mode, &initial_metrics);
+
+        let (resting_origin_px, snap_edge) = init_floating_window_platform(
+            window,
+            w_dip,
+            h_dip,
+            initial_prefs.floating_origin_px,
+            initial_prefs.floating_snap_edge,
+        );
+
+        let state_sub = cx.observe(&state, |this, state, cx| {
+            let auto_hide = state.read(cx).prefs.floating_auto_hide_on_edge;
+            if !auto_hide && this.tucked {
+                this.tucked = false;
+            }
+            cx.notify();
+        });
+
+        let state_for_close = state.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            let handle = window.window_handle();
+            state_for_close.update(cx, |s, cx| {
+                s.mark_floating_closed(handle, cx);
+            });
+            true
+        });
+
+        Self {
+            state,
+            hovered: false,
+            tucked: false,
+            drag: None,
+            snap_edge,
+            resting_origin_px,
+            last_applied_size_dip: (w_dip, h_dip),
+            tuck_generation: 0,
+            _subscriptions: vec![state_sub],
+        }
+    }
+
+    /// Re-applies borderless transparent Win32 styling *after* GPUI finishes `Window::new`
+    /// and its own `set_background_appearance(Transparent)` call.
+    pub fn apply_post_open_window_style(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (prefs, metrics) = {
+            let s = self.state.read(cx);
+            (s.prefs.clone(), s.snapshot.taskbar_metrics_with_prefs(&s.prefs))
+        };
+        let (w_dip, h_dip) = floating_window_size_dip(prefs.floating_mode, &metrics);
+        let (origin, edge) = init_floating_window_platform(
+            window,
+            w_dip,
+            h_dip,
+            prefs.floating_origin_px.or(Some(self.resting_origin_px)),
+            prefs.floating_snap_edge,
+        );
+        self.resting_origin_px = origin;
+        self.snap_edge = edge;
+        self.last_applied_size_dip = (w_dip, h_dip);
+    }
+
+    fn apply_tuck_state(&mut self, tucked: bool, window: &Window) {
+        self.tucked = tucked;
+        #[cfg(target_os = "windows")]
+        {
+            use platform::windows::theme::monitor_work_area_for_point;
+            use platform::windows::window_ext::{
+                get_window_rect, hwnd_from_raw, move_window_no_activate,
+            };
+            use raw_window_handle::HasWindowHandle;
+
+            let Ok(handle) = HasWindowHandle::window_handle(window) else {
+                return;
+            };
+            let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
+                return;
+            };
+            let Some(rect) = get_window_rect(hwnd) else {
+                return;
+            };
+            let w = rect.width();
+            let h = rect.height();
+            let (rx, ry) = self.resting_origin_px;
+            let work = monitor_work_area_for_point(rx + w / 2, ry + h / 2);
+
+            let (tx, ty) = if !tucked {
+                (rx, ry)
+            } else {
+                let peek = (w.min(h) / 3).clamp(14, 24);
+                match self.snap_edge {
+                    SnapEdge::Left => (work.left - w + peek, ry),
+                    SnapEdge::Right => (work.right - peek, ry),
+                    SnapEdge::Top => (rx, work.top - h + peek),
+                    SnapEdge::None => (rx, ry),
+                }
+            };
+            move_window_no_activate(hwnd, tx, ty);
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        let _ = window;
+    }
+
+    fn schedule_edge_tuck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let auto_hide = self.state.read(cx).prefs.floating_auto_hide_on_edge;
+        if !auto_hide || self.snap_edge == SnapEdge::None || self.drag.is_some() || self.hovered {
+            return;
+        }
+        self.tuck_generation = self.tuck_generation.wrapping_add(1);
+        let generation = self.tuck_generation;
+        let window_handle = window.window_handle();
+
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(650))
+                .await;
+            let _ = cx.update_window(window_handle, |_, window, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    let still_auto = view.state.read(cx).prefs.floating_auto_hide_on_edge;
+                    if view.tuck_generation == generation
+                        && still_auto
+                        && !view.hovered
+                        && view.drag.is_none()
+                        && view.snap_edge != SnapEdge::None
+                    {
+                        view.apply_tuck_state(true, window);
+                        cx.notify();
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn on_left_mouse_down(
+        &mut self,
+        _ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tucked {
+            self.apply_tuck_state(false, window);
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            use platform::windows::window_ext::{
+                get_cursor_pos, get_window_rect, hwnd_from_raw, set_mouse_capture,
+            };
+            use raw_window_handle::HasWindowHandle;
+
+            if let Ok(handle) = HasWindowHandle::window_handle(window) {
+                if let Some(hwnd) = hwnd_from_raw(handle.as_raw()) {
+                    if let (Some(cursor), Some(rect)) = (get_cursor_pos(), get_window_rect(hwnd)) {
+                        set_mouse_capture(hwnd);
+                        self.drag = Some(DragSession {
+                            start_cursor_px: cursor,
+                            start_win_origin_px: (rect.left, rect.top),
+                            moved: false,
+                        });
+                    }
+                }
+            }
+        }
+
+        cx.notify();
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        _ev: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut drag) = self.drag else {
+            return;
+        };
+
+        #[cfg(target_os = "windows")]
+        {
+            use platform::windows::window_ext::{
+                get_cursor_pos, hwnd_from_raw, move_window_no_activate,
+            };
+            use raw_window_handle::HasWindowHandle;
+
+            if let Some((cx_px, cy_px)) = get_cursor_pos() {
+                let dx = cx_px - drag.start_cursor_px.0;
+                let dy = cy_px - drag.start_cursor_px.1;
+                if !drag.moved && (dx * dx + dy * dy) >= 20 {
+                    drag.moved = true;
+                }
+                if drag.moved {
+                    let nx = drag.start_win_origin_px.0 + dx;
+                    let ny = drag.start_win_origin_px.1 + dy;
+                    if let Ok(handle) = HasWindowHandle::window_handle(window) {
+                        if let Some(hwnd) = hwnd_from_raw(handle.as_raw()) {
+                            move_window_no_activate(hwnd, nx, ny);
+                            self.resting_origin_px = (nx, ny);
+                        }
+                    }
+                }
+            }
+        }
+
+        self.drag = Some(drag);
+        let _ = cx;
+    }
+
+    fn on_left_mouse_up(
+        &mut self,
+        _ev: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+
+        #[cfg(target_os = "windows")]
+        {
+            use platform::windows::theme::monitor_work_area_for_point;
+            use platform::windows::window_ext::{
+                get_window_rect, hwnd_from_raw, move_window_no_activate, release_mouse_capture,
+            };
+            use raw_window_handle::HasWindowHandle;
+
+            release_mouse_capture();
+
+            let Ok(handle) = HasWindowHandle::window_handle(window) else {
+                return;
+            };
+            let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
+                return;
+            };
+            let Some(rect) = get_window_rect(hwnd) else {
+                return;
+            };
+
+            if !drag.moved {
+                // Click -> toggle GPUI frosted main panel positioned near this widget.
+                let anchor = PanelAnchor::FloatingWidget(rect);
+                let state = self.state.clone();
+                cx.defer(move |cx| {
+                    handle_platform_event(&state, PlatformEvent::TogglePanel(anchor), cx);
+                });
+                return;
+            }
+
+            // Drag finished -> clamp to active monitor work area and detect edge snap.
+            let w = rect.width();
+            let h = rect.height();
+            let work = monitor_work_area_for_point(rect.center_x(), rect.center_y());
+            let snap_threshold = 28;
+            let margin = 6;
+
+            let mut final_x = rect
+                .left
+                .clamp(work.left + margin, (work.right - w - margin).max(work.left));
+            let mut final_y = rect
+                .top
+                .clamp(work.top + margin, (work.bottom - h - margin).max(work.top));
+
+            let dist_left = (rect.left - work.left).abs();
+            let dist_right = (work.right - rect.right).abs();
+            let dist_top = (rect.top - work.top).abs();
+
+            let edge = if dist_left <= snap_threshold && dist_left <= dist_right {
+                final_x = work.left;
+                SnapEdge::Left
+            } else if dist_right <= snap_threshold {
+                final_x = work.right - w;
+                SnapEdge::Right
+            } else if dist_top <= snap_threshold {
+                final_y = work.top;
+                SnapEdge::Top
+            } else {
+                SnapEdge::None
+            };
+
+            self.snap_edge = edge;
+            self.resting_origin_px = (final_x, final_y);
+            move_window_no_activate(hwnd, final_x, final_y);
+
+            self.state.update(cx, |s, _| {
+                s.prefs.floating_origin_px = Some((final_x, final_y));
+                s.prefs.floating_snap_edge = edge;
+                s.persist_preferences();
+            });
+
+            if edge != SnapEdge::None {
+                self.schedule_edge_tuck(window, cx);
+            }
+        }
+
+        cx.notify();
+    }
+
+    fn on_right_mouse_up(
+        &mut self,
+        _ev: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_os = "windows")]
+        {
+            use platform::windows::window_ext::{get_cursor_pos, get_window_rect, hwnd_from_raw};
+            use raw_window_handle::HasWindowHandle;
+
+            let (cx_px, cy_px) = get_cursor_pos().unwrap_or((0, 0));
+            let anchor = HasWindowHandle::window_handle(window)
+                .ok()
+                .and_then(|h| hwnd_from_raw(h.as_raw()))
+                .and_then(get_window_rect)
+                .map(PanelAnchor::FloatingWidget)
+                .unwrap_or(PanelAnchor::TrayPoint { x: cx_px, y: cy_px });
+
+            self.state
+                .read(cx)
+                .host
+                .show_context_menu_at(cx_px, cy_px, anchor);
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        let _ = (window, cx);
+    }
+}
+
+impl Render for FloatingWidgetView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let app_state = self.state.read(cx);
+        let metrics = app_state
+            .snapshot
+            .taskbar_metrics_with_prefs(&app_state.prefs);
+        let mode = app_state.prefs.floating_mode;
+        let opacity = app_state.prefs.floating_opacity;
+        let auto_hide = app_state.prefs.floating_auto_hide_on_edge;
+
+        if !auto_hide && self.tucked {
+            self.apply_tuck_state(false, window);
+        }
+
+        // Auto-resize capsule smoothly whenever user toggles visible bar columns or running count changes.
+        let target_size = floating_window_size_dip(mode, &metrics);
+        if (target_size.0 - self.last_applied_size_dip.0).abs() > 1.0
+            || (target_size.1 - self.last_applied_size_dip.1).abs() > 1.0
+        {
+            self.last_applied_size_dip = target_size;
+            let (nw, nh) = target_size;
+            window.defer(cx, move |window, _| {
+                window.resize(gpui::size(px(nw), px(nh)));
+                #[cfg(target_os = "windows")]
+                reposition_after_mode_switch(window, nw, nh);
+            });
+        }
+
+        let bg = if self.hovered {
+            Palette::floating_hover_bg(opacity)
+        } else {
+            Palette::floating_bg(opacity)
+        };
+        let border = if self.hovered || self.tucked {
+            hex(0x4F8CFF, 0.55)
+        } else {
+            Palette::floating_border()
+        };
+
+        let content: AnyElement = match mode {
+            FloatingWidgetMode::Ball => self.render_ball(&metrics, bg, border),
+            FloatingWidgetMode::Capsule => self.render_capsule(&metrics, bg, border),
+        };
+
+        div()
+            .id("floating-widget-root")
+            .size_full()
+            .bg(transparent_black())
+            .cursor_pointer()
+            .font_family("Segoe UI Variable Text")
+            .text_color(Palette::text())
+            .on_hover(cx.listener(|this, &inside, window, cx| {
+                this.hovered = inside;
+                if inside {
+                    this.tuck_generation = this.tuck_generation.wrapping_add(1);
+                    if this.tucked {
+                        this.apply_tuck_state(false, window);
+                    }
+                } else {
+                    this.schedule_edge_tuck(window, cx);
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_left_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_right_mouse_up))
+            .child(content)
+    }
+}
+
+impl FloatingWidgetView {
+    fn render_ball(
+        &self,
+        metrics: &usage_core::TaskbarMetrics,
+        bg: gpui::Hsla,
+        border: gpui::Hsla,
+    ) -> AnyElement {
+        let (center_val, ring_color) = if let Some(first) = metrics.columns.first() {
+            (first.value.clone(), hex(first.dark_hex, 1.0))
+        } else {
+            (metrics.top_value.clone(), Palette::quota_level(metrics.top_level))
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .relative()
+                    .w(px(50.0))
+                    .h(px(50.0))
+                    .rounded_full()
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div().absolute().inset_0().child(quota_ring_canvas(
+                            50.0,
+                            3.0,
+                            metrics.primary_fraction as f32,
+                            ring_color,
+                            Palette::track(),
+                        )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(1.0))
+                            .child(four_point_star(14.0, Palette::accent()))
+                            .child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .line_height(px(10.0))
+                                    .text_color(ring_color)
+                                    .child(center_val),
+                            ),
+                    )
+                    .when(metrics.show_running_agents && metrics.running_agents > 0, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(1.0))
+                                .right(px(1.0))
+                                .w(px(9.0))
+                                .h(px(9.0))
+                                .rounded_full()
+                                .bg(Palette::live_green())
+                                .border_2()
+                                .border_color(bg),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_capsule(
+        &self,
+        metrics: &usage_core::TaskbarMetrics,
+        bg: gpui::Hsla,
+        border: gpui::Hsla,
+    ) -> AnyElement {
+        let show_agents = metrics.show_running_agents && metrics.running_agents > 0;
+
+        let mut pill = div()
+            .size_full()
+            .px(px(11.0))
+            .rounded_full()
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.5))
+                    .flex_shrink_0()
+                    .child(four_point_star(14.0, Palette::accent()))
+                    .when(show_agents, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(hex(0x7AB8FF, 1.0)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(hex(0x8EC0FF, 1.0))
+                                        .child(metrics.running_agents.to_string()),
+                                ),
+                        )
+                    }),
+            );
+
+        for (idx, col) in metrics.columns.iter().enumerate() {
+            if idx > 0 {
+                pill = pill.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(Palette::tertiary())
+                        .child("·"),
+                );
+            }
+            let val_color = hex(col.dark_hex, 1.0);
+            let mut item = div()
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .flex_shrink_0()
+                .text_size(px(11.0));
+            if !col.short_label.is_empty() {
+                item = item.child(
+                    div()
+                        .text_color(Palette::tertiary())
+                        .child(col.short_label.clone()),
+                );
+            }
+            item = item.child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(val_color)
+                    .child(col.value.clone()),
+            );
+            pill = pill.child(item);
+        }
+
+        div()
+            .size_full()
+            .p(px(2.0))
+            .child(pill)
+            .into_any_element()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn init_floating_window_platform(
+    window: &Window,
+    w_dip: f32,
+    h_dip: f32,
+    saved_origin: Option<(i32, i32)>,
+    saved_edge: SnapEdge,
+) -> ((i32, i32), SnapEdge) {
+    use platform::windows::theme::{
+        monitor_dpi_for_point, monitor_work_area_for_point, primary_monitor_work_area,
+    };
+    use platform::windows::window_ext::{
+        configure_floating_window, hwnd_from_raw, set_window_rect_no_activate,
+        show_window_no_activate,
+    };
+    use raw_window_handle::HasWindowHandle;
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return ((0, 0), SnapEdge::None);
+    };
+    let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
+        return ((0, 0), SnapEdge::None);
+    };
+
+    configure_floating_window(hwnd);
+
+    let work = match saved_origin {
+        Some((x, y)) => monitor_work_area_for_point(x, y),
+        None => primary_monitor_work_area(),
+    };
+    let dpi = monitor_dpi_for_point(work.center_x(), work.center_y()) as f32;
+    let scale = dpi / 96.0;
+    let w_px = (w_dip * scale).round() as i32;
+    let h_px = (h_dip * scale).round() as i32;
+
+    let (x, y) = match saved_origin {
+        Some((sx, sy)) => (
+            sx.clamp(work.left, (work.right - w_px).max(work.left)),
+            sy.clamp(work.top, (work.bottom - h_px).max(work.top)),
+        ),
+        None => {
+            // Default position: right side of primary monitor, comfortably above bottom panel zone.
+            let default_x = (work.right - w_px - (24.0 * scale).round() as i32).max(work.left);
+            let default_y = (work.top + (work.height() as f32 * 0.28).round() as i32)
+                .clamp(work.top + 24, (work.bottom - h_px - 24).max(work.top));
+            (default_x, default_y)
+        }
+    };
+
+    set_window_rect_no_activate(hwnd, x, y, w_px, h_px);
+    show_window_no_activate(hwnd);
+
+    let edge = if saved_origin.is_some() {
+        saved_edge
+    } else {
+        SnapEdge::None
+    };
+    ((x, y), edge)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn init_floating_window_platform(
+    _window: &Window,
+    _w_dip: f32,
+    _h_dip: f32,
+    saved_origin: Option<(i32, i32)>,
+    saved_edge: SnapEdge,
+) -> ((i32, i32), SnapEdge) {
+    (saved_origin.unwrap_or((120, 120)), saved_edge)
+}
+
+#[cfg(target_os = "windows")]
+pub fn reposition_after_mode_switch(window: &Window, new_w_dip: f32, new_h_dip: f32) {
+    use platform::windows::theme::monitor_work_area_for_point;
+    use platform::windows::window_ext::{
+        get_window_dpi, get_window_rect, hwnd_from_raw, set_window_rect_no_activate,
+    };
+    use raw_window_handle::HasWindowHandle;
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
+        return;
+    };
+    let Some(old) = get_window_rect(hwnd) else {
+        return;
+    };
+
+    let scale = get_window_dpi(hwnd) as f32 / 96.0;
+    let new_w = (new_w_dip * scale).round() as i32;
+    let new_h = (new_h_dip * scale).round() as i32;
+    let work = monitor_work_area_for_point(old.center_x(), old.center_y());
+
+    // Keep right-aligned if near right half of screen, left-aligned otherwise.
+    let raw_x = if old.center_x() >= work.center_x() {
+        old.right - new_w
+    } else {
+        old.left
+    };
+    let raw_y = old.center_y() - new_h / 2;
+
+    let clamped_x = raw_x.clamp(work.left, (work.right - new_w).max(work.left));
+    let clamped_y = raw_y.clamp(work.top, (work.bottom - new_h).max(work.top));
+    set_window_rect_no_activate(hwnd, clamped_x, clamped_y, new_w, new_h);
+}

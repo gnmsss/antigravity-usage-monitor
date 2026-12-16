@@ -1,0 +1,608 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use usage_core::{
+    AppPreferences, BridgeStatus, EngineOptions, ExternalSourceRecord, ExternalSourceStore,
+    LiveProcessInfo, MonitorSnapshot, NotificationEvaluator, NotificationEvent, PreferencesStore,
+    SessionDetailsBuildResult, SilentSyncOutcome, StatusLineBridgeInstaller, UsageMonitorEngine,
+    default_cli_config_dir, discover_known_sources, to_monitor_snapshot,
+};
+
+const AUTO_QUOTA_SYNC_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, Clone)]
+pub enum WorkerMessage {
+    FullUpdate(Box<WorkerUpdate>),
+    SessionDetails {
+        conversation_id: String,
+        details: SessionDetailsBuildResult,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkerUpdate {
+    pub snapshot: MonitorSnapshot,
+    pub live_processes: Vec<LiveProcessInfo>,
+    pub bridge_status: BridgeStatus,
+    pub agy_binary_path: Option<PathBuf>,
+    pub external_sources: Vec<ExternalSourceRecord>,
+    pub sync_in_progress: bool,
+    pub sync_status_message: Option<String>,
+    pub source_status_message: Option<String>,
+    pub notifications: Vec<NotificationEvent>,
+}
+
+#[derive(Debug)]
+enum WorkerCommand {
+    Refresh { force_rescan: bool },
+    UpdatePreferences(AppPreferences),
+    MarkRoutingAlertsRead { keys: Vec<String> },
+    SyncOfficialQuotaNow,
+    SyncCompleted { message: String },
+    InstallBridge,
+    UninstallBridge,
+    ToggleExternalSource { id: String, enabled: bool },
+    AddExternalSourceDir { path: PathBuf },
+    RemoveExternalSource { id: String },
+    RescanExternalSources,
+    LoadSessionRequests { conversation_id: String },
+    Shutdown,
+}
+
+/// Owns `UsageMonitorEngine`, `PreferencesStore`, `ExternalSourceStore`, `NotificationEvaluator`,
+/// and `StatusLineBridgeInstaller` on a dedicated background thread so disk/SQLite/ConPTY work
+/// never blocks GPUI rendering.
+pub struct EngineWorker {
+    cmd_tx: Sender<WorkerCommand>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl EngineWorker {
+    pub fn spawn(
+        options: EngineOptions,
+        initial_prefs: AppPreferences,
+        auto_sync_allowed: bool,
+        update_tx: async_channel::Sender<WorkerMessage>,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
+        let cmd_tx_internal = cmd_tx.clone();
+
+        let join = thread::Builder::new()
+            .name("usage-core-worker".to_string())
+            .spawn(move || {
+                let mut opts = options;
+                opts.billing_day = initial_prefs.billing_day;
+                let mut engine = UsageMonitorEngine::new(opts);
+                let mut prefs = initial_prefs;
+                let prefs_store = PreferencesStore::new(engine.paths.preferences_path.clone());
+                let mut ext_store = ExternalSourceStore::new(engine.paths.sources_path.clone());
+                let mut notif_eval = NotificationEvaluator::default();
+
+                let app_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("antigravity-usage-monitor.exe"));
+                let cli_dir = default_cli_config_dir(&engine.paths.home_dir);
+                let bridge_installer = StatusLineBridgeInstaller::new(cli_dir.clone(), app_exe.clone());
+
+                let sync_running = Arc::new(AtomicBool::new(false));
+                let mut last_auto_sync_at: Option<Instant> = None;
+                let mut last_sync_message: Option<String> = None;
+                let mut last_source_message: Option<String> = None;
+                let mut revision: u64 = 0;
+
+                // Seed discovered sources (e.g., T3 Code) into ExternalSourceStore once at startup
+                // so the Settings UI displays them cleanly with enable/disable toggles.
+                let register_discovered_into_store =
+                    |engine: &UsageMonitorEngine, ext_store: &mut ExternalSourceStore, now_ms: i64| {
+                        let mut excluded = Vec::new();
+                        if let Some(p) = engine.paths.brain_dir.parent() {
+                            excluded.push(p.to_path_buf());
+                        }
+                        if let Some(ref cli_b) = engine.paths.cli_brain_dir {
+                            if let Some(p) = cli_b.parent() {
+                                excluded.push(p.to_path_buf());
+                            }
+                        }
+                        for found in discover_known_sources(&engine.paths.home_dir, &excluded) {
+                            let _ = ext_store.register_discovered(
+                                &found.root_path,
+                                &found.label,
+                                &found.discovered_by,
+                                now_ms,
+                            );
+                        }
+                    };
+
+                let spawn_silent_sync = |sync_running: &Arc<AtomicBool>,
+                                         snapshot_path: PathBuf,
+                                         settings_path: PathBuf,
+                                         exe: PathBuf,
+                                         tx: Sender<WorkerCommand>|
+                 -> bool {
+                    if sync_running
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    let flag = Arc::clone(sync_running);
+                    let _ = thread::Builder::new()
+                        .name("agy-silent-sync".to_string())
+                        .spawn(move || {
+                            let outcome = platform::run_silent_agy_sync(
+                                &snapshot_path,
+                                &settings_path,
+                                &exe,
+                                Duration::from_secs(14),
+                            );
+                            flag.store(false, Ordering::SeqCst);
+                            let msg = match outcome {
+                                SilentSyncOutcome::Synced => "官方配额已完成后台静默同步".to_string(),
+                                SilentSyncOutcome::AuthRequired => {
+                                    "agy CLI 尚未登录，请在终端运行 agy login".to_string()
+                                }
+                                SilentSyncOutcome::CliNotFound => {
+                                    "未检测到 agy CLI，请先安装 Antigravity CLI".to_string()
+                                }
+                                SilentSyncOutcome::Failed(reason) => reason,
+                            };
+                            let _ = tx.send(WorkerCommand::SyncCompleted { message: msg });
+                        });
+                    true
+                };
+
+                let emit_snapshot = |engine: &mut UsageMonitorEngine,
+                                     ext_store: &mut ExternalSourceStore,
+                                     notif_eval: &mut NotificationEvaluator,
+                                     prefs: &AppPreferences,
+                                     bridge_installer: &StatusLineBridgeInstaller,
+                                     sync_running: &Arc<AtomicBool>,
+                                     last_sync_message: &Option<String>,
+                                     last_source_message: &Option<String>,
+                                     revision: &mut u64,
+                                     force_rescan: bool,
+                                     update_tx: &async_channel::Sender<WorkerMessage>|
+                 -> (bool, bool) {
+                    *revision = revision.wrapping_add(1);
+                    let now_ms = Utc::now().timestamp_millis();
+                    let report = engine.refresh(now_ms, force_rescan);
+                    let has_snap = report.official_quota.has_snapshot;
+                    let is_stale = report.official_quota.is_stale;
+                    let notifications = notif_eval.evaluate(&report, prefs);
+                    let snapshot = to_monitor_snapshot(&report, *revision);
+                    let live_processes = platform::scan_live_processes();
+                    let bridge_status = bridge_installer.status();
+                    let agy_binary_path = platform::locate_agy_binary();
+                    let external_sources = ext_store.list(now_ms);
+
+                    let _ = update_tx.send_blocking(WorkerMessage::FullUpdate(Box::new(
+                        WorkerUpdate {
+                            snapshot,
+                            live_processes,
+                            bridge_status,
+                            agy_binary_path,
+                            external_sources,
+                            sync_in_progress: sync_running.load(Ordering::SeqCst),
+                            sync_status_message: last_sync_message.clone(),
+                            source_status_message: last_source_message.clone(),
+                            notifications,
+                        },
+                    )));
+                    (has_snap, is_stale)
+                };
+
+                let now_ms = Utc::now().timestamp_millis();
+                register_discovered_into_store(&engine, &mut ext_store, now_ms);
+
+                // Initial immediate scan
+                let (has_snap, is_stale) = emit_snapshot(
+                    &mut engine,
+                    &mut ext_store,
+                    &mut notif_eval,
+                    &prefs,
+                    &bridge_installer,
+                    &sync_running,
+                    &last_sync_message,
+                    &last_source_message,
+                    &mut revision,
+                    false,
+                    &update_tx,
+                );
+
+                // Trigger initial silent official quota sync if enabled & snapshot missing/stale.
+                if auto_sync_allowed
+                    && prefs.auto_sync_official_quota
+                    && (!has_snap || is_stale)
+                    && platform::locate_agy_binary().is_some()
+                {
+                    last_auto_sync_at = Some(Instant::now());
+                    if spawn_silent_sync(
+                        &sync_running,
+                        engine.paths.snapshot_path.clone(),
+                        bridge_installer.settings_path(),
+                        app_exe.clone(),
+                        cmd_tx_internal.clone(),
+                    ) {
+                        last_sync_message = Some("正在后台无感同步官方配额...".to_string());
+                        let _ = emit_snapshot(
+                            &mut engine,
+                            &mut ext_store,
+                            &mut notif_eval,
+                            &prefs,
+                            &bridge_installer,
+                            &sync_running,
+                            &last_sync_message,
+                            &last_source_message,
+                            &mut revision,
+                            false,
+                            &update_tx,
+                        );
+                    }
+                }
+
+                loop {
+                    let refresh_interval =
+                        Duration::from_secs(prefs.refresh_interval_seconds.clamp(10, 300) as u64);
+                    match cmd_rx.recv_timeout(refresh_interval) {
+                        Ok(WorkerCommand::Refresh { force_rescan }) => {
+                            let _ = emit_snapshot(
+                                &mut engine,
+                                &mut ext_store,
+                                &mut notif_eval,
+                                &prefs,
+                                &bridge_installer,
+                                &sync_running,
+                                &last_sync_message,
+                                &last_source_message,
+                                &mut revision,
+                                force_rescan,
+                                &update_tx,
+                            );
+                        }
+                        Ok(WorkerCommand::UpdatePreferences(next_prefs)) => {
+                            let billing_changed = prefs.billing_day != next_prefs.billing_day;
+                            let autostart_changed =
+                                prefs.launch_at_login != next_prefs.launch_at_login;
+                            prefs = next_prefs;
+                            let _ = prefs_store.save(&prefs);
+                            if autostart_changed {
+                                let _ = platform::set_autostart_enabled(
+                                    prefs.launch_at_login,
+                                    &app_exe,
+                                );
+                            }
+                            if billing_changed {
+                                engine.set_billing_day(prefs.billing_day);
+                                let _ = emit_snapshot(
+                                    &mut engine,
+                                    &mut ext_store,
+                                    &mut notif_eval,
+                                    &prefs,
+                                    &bridge_installer,
+                                    &sync_running,
+                                    &last_sync_message,
+                                    &last_source_message,
+                                    &mut revision,
+                                    false,
+                                    &update_tx,
+                                );
+                            }
+                        }
+                        Ok(WorkerCommand::MarkRoutingAlertsRead { keys }) => {
+                            let now_ms = Utc::now().timestamp_millis();
+                            engine.mark_routing_alerts_read(&keys, now_ms);
+                            let _ = emit_snapshot(
+                                &mut engine,
+                                &mut ext_store,
+                                &mut notif_eval,
+                                &prefs,
+                                &bridge_installer,
+                                &sync_running,
+                                &last_sync_message,
+                                &last_source_message,
+                                &mut revision,
+                                false,
+                                &update_tx,
+                            );
+                        }
+                        Ok(WorkerCommand::SyncOfficialQuotaNow) => {
+                            last_auto_sync_at = Some(Instant::now());
+                            if spawn_silent_sync(
+                                &sync_running,
+                                engine.paths.snapshot_path.clone(),
+                                bridge_installer.settings_path(),
+                                app_exe.clone(),
+                                cmd_tx_internal.clone(),
+                            ) {
+                                last_sync_message = Some("正在后台静默同步官方配额...".to_string());
+                                let _ = emit_snapshot(
+                                    &mut engine,
+                                    &mut ext_store,
+                                    &mut notif_eval,
+                                    &prefs,
+                                    &bridge_installer,
+                                    &sync_running,
+                                    &last_sync_message,
+                                    &last_source_message,
+                                    &mut revision,
+                                    false,
+                                    &update_tx,
+                                );
+                            }
+                        }
+                        Ok(WorkerCommand::SyncCompleted { message }) => {
+                            last_sync_message = Some(message);
+                            let _ = emit_snapshot(
+                                &mut engine,
+                                &mut ext_store,
+                                &mut notif_eval,
+                                &prefs,
+                                &bridge_installer,
+                                &sync_running,
+                                &last_sync_message,
+                                &last_source_message,
+                                &mut revision,
+                                false,
+                                &update_tx,
+                            );
+                        }
+                        Ok(WorkerCommand::InstallBridge) => {
+                            match bridge_installer.install() {
+                                Ok(BridgeStatus::InstalledDirect) => {
+                                    last_sync_message =
+                                        Some("已安装官方 statusLine 桥接（已自动备份原配置）".to_string());
+                                }
+                                Ok(BridgeStatus::InstalledChained { .. }) => {
+                                    last_sync_message =
+                                        Some("已链式安装 statusLine 桥接（保留原自定义脚本）".to_string());
+                                }
+                                Ok(BridgeStatus::NotInstalled { .. }) => {}
+                                Err(err) => {
+                                    last_sync_message = Some(format!("桥接安装失败：{err}"));
+                                }
+                            }
+                            let _ = emit_snapshot(
+                                &mut engine,
+                                &mut ext_store,
+                                &mut notif_eval,
+                                &prefs,
+                                &bridge_installer,
+                                &sync_running,
+                                &last_sync_message,
+                                &last_source_message,
+                                &mut revision,
+                                false,
+                                &update_tx,
+                            );
+                        }
+                        Ok(WorkerCommand::UninstallBridge) => {
+                            match bridge_installer.uninstall() {
+                                Ok(()) => {
+                                    last_sync_message = Some("已安全还原原始 settings.json 配置".to_string());
+                                }
+                                Err(err) => {
+                                    last_sync_message = Some(format!("桥接还原失败：{err}"));
+                                }
+                            }
+                            let _ = emit_snapshot(
+                                &mut engine,
+                                &mut ext_store,
+                                &mut notif_eval,
+                                &prefs,
+                                &bridge_installer,
+                                &sync_running,
+                                &last_sync_message,
+                                &last_source_message,
+                                &mut revision,
+                                false,
+                                &update_tx,
+                            );
+                        }
+                        Ok(WorkerCommand::ToggleExternalSource { id, enabled }) => {
+                            let now_ms = Utc::now().timestamp_millis();
+                            let _ = ext_store.set_enabled(&id, enabled, now_ms);
+                            last_source_message = Some(if enabled {
+                                "已启用外部数据源并重新汇总统计".to_string()
+                            } else {
+                                "已停用外部数据源并重新汇总统计".to_string()
+                            });
+                            let _ = emit_snapshot(
+                                &mut engine,
+                                &mut ext_store,
+                                &mut notif_eval,
+                                &prefs,
+                                &bridge_installer,
+                                &sync_running,
+                                &last_sync_message,
+                                &last_source_message,
+                                &mut revision,
+                                true,
+                                &update_tx,
+                            );
+                        }
+                        Ok(WorkerCommand::AddExternalSourceDir { path }) => {
+                            let now_ms = Utc::now().timestamp_millis();
+                            match ext_store.add_manual_directory(&path, now_ms) {
+                                Ok(added) => {
+                                    last_source_message = Some(format!(
+                                        "已添加 {} 个外部数据目录并完成只读扫描",
+                                        added.len()
+                                    ));
+                                }
+                                Err(err) => {
+                                    last_source_message = Some(format!("添加目录失败：{err}"));
+                                }
+                            }
+                            let _ = emit_snapshot(
+                                &mut engine,
+                                &mut ext_store,
+                                &mut notif_eval,
+                                &prefs,
+                                &bridge_installer,
+                                &sync_running,
+                                &last_sync_message,
+                                &last_source_message,
+                                &mut revision,
+                                true,
+                                &update_tx,
+                            );
+                        }
+                        Ok(WorkerCommand::RemoveExternalSource { id }) => {
+                            let now_ms = Utc::now().timestamp_millis();
+                            if ext_store.remove(&id, now_ms) {
+                                last_source_message = Some("已移除该外部数据源并更新统计".to_string());
+                            }
+                            let _ = emit_snapshot(
+                                &mut engine,
+                                &mut ext_store,
+                                &mut notif_eval,
+                                &prefs,
+                                &bridge_installer,
+                                &sync_running,
+                                &last_sync_message,
+                                &last_source_message,
+                                &mut revision,
+                                true,
+                                &update_tx,
+                            );
+                        }
+                        Ok(WorkerCommand::RescanExternalSources) => {
+                            let now_ms = Utc::now().timestamp_millis();
+                            register_discovered_into_store(&engine, &mut ext_store, now_ms);
+                            last_source_message = Some("已完成外部隔离数据源重新扫描".to_string());
+                            let _ = emit_snapshot(
+                                &mut engine,
+                                &mut ext_store,
+                                &mut notif_eval,
+                                &prefs,
+                                &bridge_installer,
+                                &sync_running,
+                                &last_sync_message,
+                                &last_source_message,
+                                &mut revision,
+                                true,
+                                &update_tx,
+                            );
+                        }
+                        Ok(WorkerCommand::LoadSessionRequests { conversation_id }) => {
+                            let now_ms = Utc::now().timestamp_millis();
+                            let details =
+                                engine.get_session_requests(&conversation_id, now_ms, false);
+                            let _ = update_tx.send_blocking(WorkerMessage::SessionDetails {
+                                conversation_id,
+                                details,
+                            });
+                        }
+                        Ok(WorkerCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
+                        Err(RecvTimeoutError::Timeout) => {
+                            let (has_snap, is_stale) = emit_snapshot(
+                                &mut engine,
+                                &mut ext_store,
+                                &mut notif_eval,
+                                &prefs,
+                                &bridge_installer,
+                                &sync_running,
+                                &last_sync_message,
+                                &last_source_message,
+                                &mut revision,
+                                false,
+                                &update_tx,
+                            );
+                            let cooldown_elapsed = last_auto_sync_at
+                                .is_none_or(|t| t.elapsed() >= AUTO_QUOTA_SYNC_COOLDOWN);
+                            if auto_sync_allowed
+                                && prefs.auto_sync_official_quota
+                                && (!has_snap || is_stale)
+                                && cooldown_elapsed
+                                && platform::locate_agy_binary().is_some()
+                            {
+                                last_auto_sync_at = Some(Instant::now());
+                                let _ = spawn_silent_sync(
+                                    &sync_running,
+                                    engine.paths.snapshot_path.clone(),
+                                    bridge_installer.settings_path(),
+                                    app_exe.clone(),
+                                    cmd_tx_internal.clone(),
+                                );
+                            }
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        Self { cmd_tx, join }
+    }
+
+    pub fn request_refresh(&self, force_rescan: bool) {
+        let _ = self.cmd_tx.send(WorkerCommand::Refresh { force_rescan });
+    }
+
+    pub fn update_preferences(&self, prefs: AppPreferences) {
+        let _ = self.cmd_tx.send(WorkerCommand::UpdatePreferences(prefs));
+    }
+
+    pub fn mark_routing_alerts_read(&self, keys: Vec<String>) {
+        if !keys.is_empty() {
+            let _ = self
+                .cmd_tx
+                .send(WorkerCommand::MarkRoutingAlertsRead { keys });
+        }
+    }
+
+    pub fn sync_official_quota_now(&self) {
+        let _ = self.cmd_tx.send(WorkerCommand::SyncOfficialQuotaNow);
+    }
+
+    pub fn install_bridge(&self) {
+        let _ = self.cmd_tx.send(WorkerCommand::InstallBridge);
+    }
+
+    pub fn uninstall_bridge(&self) {
+        let _ = self.cmd_tx.send(WorkerCommand::UninstallBridge);
+    }
+
+    pub fn toggle_external_source(&self, id: String, enabled: bool) {
+        let _ = self
+            .cmd_tx
+            .send(WorkerCommand::ToggleExternalSource { id, enabled });
+    }
+
+    pub fn add_external_source_dir(&self, path: PathBuf) {
+        let _ = self
+            .cmd_tx
+            .send(WorkerCommand::AddExternalSourceDir { path });
+    }
+
+    pub fn remove_external_source(&self, id: String) {
+        let _ = self
+            .cmd_tx
+            .send(WorkerCommand::RemoveExternalSource { id });
+    }
+
+    pub fn rescan_external_sources(&self) {
+        let _ = self.cmd_tx.send(WorkerCommand::RescanExternalSources);
+    }
+
+    pub fn load_session_requests(&self, conversation_id: String) {
+        let _ = self
+            .cmd_tx
+            .send(WorkerCommand::LoadSessionRequests { conversation_id });
+    }
+
+    pub fn shutdown(&mut self) {
+        let _ = self.cmd_tx.send(WorkerCommand::Shutdown);
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for EngineWorker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
