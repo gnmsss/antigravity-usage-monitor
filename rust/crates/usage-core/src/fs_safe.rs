@@ -473,9 +473,8 @@ pub fn save_private_file_atomic(file_path: &Path, data: &[u8]) -> bool {
         opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-            let _ = PermissionsExt::from_mode;
         }
         match opts.open(&candidate) {
             Ok(f) => {
