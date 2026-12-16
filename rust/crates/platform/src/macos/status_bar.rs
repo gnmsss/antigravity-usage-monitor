@@ -44,7 +44,7 @@ pub(crate) struct MacMenuBarState {
     pub last_anchor: PanelAnchor,
 }
 
-struct HandlerIvars {
+pub(crate) struct HandlerIvars {
     inner: RefCell<MacMenuBarState>,
     status_item: RefCell<Option<Retained<NSStatusItem>>>,
     anim_timer: RefCell<Option<Retained<NSTimer>>>,
