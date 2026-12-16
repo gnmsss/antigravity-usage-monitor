@@ -52,13 +52,18 @@ pub fn run_screenshot_session(
         let mut captured: Vec<(String, String)> = Vec::new();
         let mut failures: Vec<String> = Vec::new();
 
-        let settle_primary = if cfg!(target_os = "linux") {
+        let settle_primary = if cfg!(target_os = "macos") {
+            // Allow cold Metal shader / pipeline warm-up on the first macOS GPUI window.
+            Duration::from_millis(650)
+        } else if cfg!(target_os = "linux") {
             Duration::from_millis(550)
         } else {
             Duration::from_millis(280)
         };
         let settle_after_refresh = if cfg!(target_os = "linux") {
             Duration::from_millis(400)
+        } else if cfg!(target_os = "macos") {
+            Duration::from_millis(250)
         } else {
             Duration::from_millis(180)
         };
