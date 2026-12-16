@@ -111,8 +111,8 @@ jobs:
           - label: Windows x64
             os: windows-latest
             platform: windows
-          - label: macOS arm64
-            os: macos-15
+          - label: macOS
+            os: macos-15-intel
             platform: macos
           - label: Linux x64
             os: ubuntu-latest
@@ -193,7 +193,14 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: |
-          .\rust\target\release\antigravity-usage-monitor.exe --demo --screenshot-dir rust\screenshots
+          $proc = Start-Process -FilePath .\rust\target\release\antigravity-usage-monitor.exe `
+            -ArgumentList @("--demo", "--screenshot-dir", "rust\screenshots") `
+            -RedirectStandardOutput "rust\screenshots.stdout.log" `
+            -RedirectStandardError "rust\screenshots.stderr.log" `
+            -NoNewWindow -PassThru -Wait
+          if (Test-Path rust\screenshots.stdout.log) { Get-Content rust\screenshots.stdout.log }
+          if (Test-Path rust\screenshots.stderr.log) { Get-Content rust\screenshots.stderr.log }
+          Write-Host "Screenshot process exited with code:" $proc.ExitCode
           if (Test-Path rust\screenshots) {
             Get-ChildItem rust\screenshots | Format-Table Name, Length -AutoSize
           }

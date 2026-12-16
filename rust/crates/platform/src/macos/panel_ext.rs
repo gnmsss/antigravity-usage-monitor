@@ -309,14 +309,19 @@ pub fn capture_window_png(raw: RawWindowHandle, path: &std::path::Path) -> anyho
 }
 
 fn capture_own_window_cgimage(window_id: u32, path: &std::path::Path) -> anyhow::Result<()> {
-    unsafe extern "C" {
-        fn CGWindowListCreateImage(
-            screen_bounds: CGRect,
-            list_option: u32,
-            window_id: u32,
-            image_option: u32,
-        ) -> Option<NonNull<CGImage>>;
-    }
+    type CgWindowListCreateImageFn = unsafe extern "C" fn(
+        screen_bounds: CGRect,
+        list_option: u32,
+        window_id: u32,
+        image_option: u32,
+    ) -> Option<NonNull<CGImage>>;
+
+    let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr()) };
+    anyhow::ensure!(
+        !sym.is_null(),
+        "CGWindowListCreateImage symbol unavailable on this macOS version"
+    );
+    let create_image: CgWindowListCreateImageFn = unsafe { std::mem::transmute(sym) };
 
     // CGRectNull = origin (Inf, Inf), size (0, 0)
     let rect_null = CGRect::new(
@@ -328,7 +333,7 @@ fn capture_own_window_cgimage(window_id: u32, path: &std::path::Path) -> anyhow:
     const K_CG_WINDOW_IMAGE_BEST_RESOLUTION: u32 = 1 << 3;
 
     let raw_img = unsafe {
-        CGWindowListCreateImage(
+        create_image(
             rect_null,
             K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW,
             window_id,

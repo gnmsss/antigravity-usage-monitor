@@ -99,6 +99,12 @@ pub fn run_screenshot_session(
             }
         }
 
+        // Write an early gallery after native bar export so partial artifacts still include index.html
+        // if a headless VM lacks GPU/Metal support for GPUI windows.
+        if !captured.is_empty() {
+            let _ = write_comparison_html(&config.out_dir, &captured);
+        }
+
         // 2. Capture cross-platform GPUI windows (Panel, Settings, Dashboard) for each requested theme.
         for &theme in &config.themes {
             let is_light = matches!(theme, ThemePreference::Light);
