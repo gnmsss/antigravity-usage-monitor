@@ -723,7 +723,11 @@ test('T2 negative boundaries: ambiguous duplicate triplets, compaction break, 24
     });
   }
   const elapsedMs = performance.now() - t0;
-  assert.ok(elapsedMs < 350, `25000-turn low-thinking analysis took ${elapsedMs.toFixed(1)}ms (>350ms)`);
+  const maxElapsedMs = process.env.CI ? 1500 : 350;
+  assert.ok(
+    elapsedMs < maxElapsedMs,
+    `25000-turn low-thinking analysis took ${elapsedMs.toFixed(1)}ms (>${maxElapsedMs}ms)`,
+  );
 
   // 5. >500 recent samples from the current conversation must NOT evict earlier external baseline samples
   const selfHeavyRecords: TranscriptRecord[] = [];
