@@ -17,7 +17,7 @@ permissions:
 jobs:
   build-swift-macos:
     name: Build Swift macOS & Antigravity Plugin
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
