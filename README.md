@@ -153,7 +153,15 @@ Release builds are **ad-hoc self-signed** (`codesign --force --deep --sign -`) r
 xattr -dr com.apple.quarantine "/Applications/Antigravity Usage Monitor.app"
 ```
 
-### 4. Antigravity Plugin — MCP App (Cross-Platform, Node.js 20+)
+### 4. Optional Private Group Hub (Shared Pool & Independent Pool · Cloudflare / VPS)
+
+The same desktop client defaults to **100% local Standalone Mode** (zero server required) and optionally connects under **Settings › Group Sync** to your own self-hosted [`hub/`](hub/README.md) instance:
+
+- **Shared Pool Mode (Family Group):** Splits Gemini & 3P(Claude) usage shares across up to 6 members, preserves monotonic high-watermarks against local log deletion, and auto-pauses upload when switched to a personal account.
+- **Independent Pool Mode (Multi-Account / Multi-Device):** Tracks independent 5h/weekly quotas across your own multiple accounts or multiple computers in one view.
+- **Zero-dependency Dual Deployment:** Deploy [`hub/`](hub/README.md) for free on **Cloudflare Workers + D1** or self-host on any **VPS / NAS via Docker Compose + SQLite (WAL)** with zero request limits. Join from the desktop app via one-click invite code (`aum-hub://join?d=...`) or manual URL + Token, and audit the exact pure-numeric JSON payload anytime.
+
+### 5. Antigravity Plugin — MCP App (Cross-Platform, Node.js 20+)
 
 Run the usage dashboard directly inside Antigravity (left sidebar full-page view, right auxiliary pane `+` menu, and inline chat cards):
 

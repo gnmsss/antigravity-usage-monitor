@@ -102,6 +102,10 @@ jobs:
           console.log("Plugin artifacts verified:", manifest.name, manifest.version, "app.html bytes:", Buffer.byteLength(html, "utf8"));
           NODE
 
+      - name: Test zero-dependency Group Hub (Cloudflare D1 / Docker SQLite)
+        working-directory: hub
+        run: node --test test/hub.test.mjs
+
   rust-desktop:
     name: Rust Desktop (${{ matrix.label }})
     strategy:

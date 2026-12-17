@@ -295,7 +295,7 @@ fn enclosing_macos_app_bundle(exe: &Path) -> Option<PathBuf> {
     Some(app_dir.to_path_buf())
 }
 
-fn detect_system_https_proxy() -> Option<String> {
+pub(crate) fn detect_system_https_proxy() -> Option<String> {
     for var in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
         if let Ok(val) = std::env::var(var) {
             let trimmed = val.trim();

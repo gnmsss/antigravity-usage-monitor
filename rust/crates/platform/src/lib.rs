@@ -7,6 +7,7 @@ use usage_core::{
 
 pub mod bar_json;
 pub mod geometry;
+pub mod hub_sync;
 pub mod screenshot;
 pub mod updater;
 

@@ -153,7 +153,15 @@ macOS 预编译包为开源 **ad-hoc 自签名**（`codesign --force --deep --si
 xattr -dr com.apple.quarantine "/Applications/Antigravity Usage Monitor.app"
 ```
 
-### 4. Antigravity 插件 · MCP App（macOS / Windows / Linux · Node.js 20+）
+### 4. 可选私有群组云同步 · Group Hub（单机 / 家庭共享池 / 多账号独立池）
+
+同一套桌面客户端默认处于**纯本地单机模式**（无需任何服务器、零联网上报）；如需管理家庭拼车或汇总多账号/多设备，可在 **设置中心 › 群组云同步** 按需接入自己部署的 [`hub/`](hub/README.md)：
+
+- **共享池模式（家庭组拼车）**：按 Gemini / 3P(Claude) 双池核算每位成员占共享池比例与约定份额，服务端高水位防删日志保护，切回个人号自动暂停上报防混算。
+- **独立池模式（多账号 / 多设备）**：集中查看多个独享账号各自的 5h/周余量，同一账号跨公司/家里多台设备自动归并统计。
+- **Cloudflare 免费层 / VPS 自托管二选一**：[`hub/`](hub/README.md) 零第三方依赖，同一份代码支持 **Cloudflare Workers + D1（0 元免费）** 或 **VPS / NAS Docker + SQLite（无请求上限）**。桌面端粘贴邀请码（`aum-hub://join?d=...`）或手动填网址 + Token 即可秒连，并可随时自查上报的纯数值原始 JSON。
+
+### 5. Antigravity 插件 · MCP App（macOS / Windows / Linux · Node.js 20+）
 
 无需脱离 IDE，直接在 Antigravity 左侧栏全屏页、右侧辅助面板 `+` 菜单和对话内联卡片中查看配额与单会话开销：
 

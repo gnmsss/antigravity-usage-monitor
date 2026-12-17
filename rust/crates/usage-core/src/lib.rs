@@ -5,6 +5,7 @@ pub mod engine;
 pub mod external_sources;
 pub mod formatting;
 pub mod fs_safe;
+pub mod hub;
 pub mod ledger;
 pub mod models;
 pub mod notifications;
@@ -45,6 +46,14 @@ pub use external_sources::{
 pub use formatting::{
     format_compact_tokens, format_countdown_seconds, format_currency_compact, format_currency_usd,
     format_day_key, format_month_day, format_percent, format_period_date_time, format_relative_age,
+};
+pub use hub::{
+    HubAuditSummary, HubBucketEntry, HubConnectionConfig, HubConnectionRuntimeState, HubDeployHint,
+    HubGroupMeta, HubGroupSnapshot, HubInvitePayload, HubMemberProbeResponse, HubMemberSnapshot,
+    HubOfficialQuotaSummary, HubPoolMode, HubProbeMember, HubRunMode, HubSettings,
+    HubSettingsStore, HubSyncAck, HubSyncRequest, HubTotalsSnapshot, account_matches_bound_email,
+    aggregate_hub_daily_buckets, build_hub_sync_request, parse_invite_code,
+    summarize_official_quota_for_hub, validate_hub_server_url,
 };
 pub use ledger::{CompactEntry, UsageLedger};
 pub use models::{

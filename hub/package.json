@@ -1,0 +1,19 @@
+{
+  "name": "antigravity-usage-monitor-hub",
+  "version": "0.8.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency private Group Hub (Shared Pool & Independent Pool) for Antigravity Usage Monitor — deploys on Cloudflare Workers + D1 or Docker/VPS + SQLite.",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "dev": "node --watch src/server.mjs",
+    "test": "node --test test/hub.test.mjs",
+    "cf:dev": "npx wrangler dev",
+    "cf:migrate:local": "npx wrangler d1 execute aum-hub --local --file=./schema.sql",
+    "cf:migrate:remote": "npx wrangler d1 execute aum-hub --remote --file=./schema.sql",
+    "cf:deploy": "npx wrangler deploy"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

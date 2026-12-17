@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Optional Private Group Hub — Shared Pool (Family Group) & Independent Pool (Multi-Account / Multi-Device)**
+  - Added zero-dependency `hub/` private backend sharing one unified `/api/v1` protocol and built-in responsive Light/Dark Web Dashboard + Admin Panel across two deployment targets:
+    - **Cloudflare Workers + D1** (`hub/wrangler.jsonc`, `hub/src/worker.mjs`): $0 free tier (100k req/day + 5 GB D1), self-deployed per group.
+    - **Docker / VPS / LAN NAS + SQLite WAL** (`hub/Dockerfile`, `hub/docker-compose.yml`, `hub/src/server.mjs`): zero npm dependencies, zero request limits.
+  - Supports **three seamless modes in one single desktop client** (configured under **Settings › Group Sync**):
+    - **Standalone Mode (default)**: 100% local-only, zero outbound sync requests.
+    - **Shared Pool Mode**: aggregates family group usage into Gemini & 3P(Claude) pools, tracks per-member share % vs quota %, enforces monotonic high-watermark anti-deletion accounting, and auto-skips upload when switched to a non-bound personal account.
+    - **Independent Pool Mode**: tracks independent 5h/weekly quotas across multiple accounts/devices and aggregates multi-device spend under each account.
+  - Added one-click invite-code joining (`aum-hub://join?d=...`), manual Cloudflare/VPS URL + Token setup, local raw JSON privacy-audit viewer, single-POST bidirectional dirty-only sync (bypassing system proxy for localhost/LAN NAS), CLI subcommands (`--hub-join`, `--hub-sync-once`), and live Group Hub cards inside the main panel & fullscreen Dashboard.
+
 ## [0.7.1] - 2026-12-17
 
 ### Added

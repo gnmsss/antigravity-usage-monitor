@@ -4,8 +4,9 @@ use gpui::{
 };
 use usage_core::{
     AppPreferences, AppUpdateInfo, BridgeStatus, CURRENT_APP_VERSION, CurrencyCode,
-    ExternalSourceStatus, FloatingWidgetMode, SectionDensity, ThemePreference, UpdatePhase,
-    extract_localized_release_notes, format_compact_tokens,
+    ExternalSourceStatus, FloatingWidgetMode, HubConnectionRuntimeState, HubDeployHint,
+    HubPoolMode, HubRunMode, HubSettings, SectionDensity, ThemePreference, UpdatePhase,
+    extract_localized_release_notes, format_compact_tokens, format_relative_age,
 };
 
 use crate::state::{
@@ -23,6 +24,7 @@ pub enum SettingsTab {
     MenuBar,
     Panel,
     Data,
+    GroupHub,
     General,
 }
 
@@ -117,6 +119,13 @@ impl Render for SettingsWindowView {
         let update_status_text = app.update_status_text.clone();
         let update_notes_visible = app.update_notes_visible;
         let is_update_dismissed = app.is_update_dismissed();
+        let hub_settings = app.hub_settings.clone();
+        let hub_states = app.hub_states.clone();
+        let hub_status_message = app.hub_status_message.clone();
+        let hub_audit_open_id = app.hub_audit_open_id.clone();
+        let hub_manual_url = app.hub_manual_url.clone();
+        let hub_manual_token = app.hub_manual_token.clone();
+        let hub_manual_email = app.hub_manual_email.clone();
 
         let content: AnyElement = match tab {
             SettingsTab::MenuBar => self.render_menubar_tab(&prefs, &snapshot, cx),
@@ -131,6 +140,16 @@ impl Render for SettingsWindowView {
                 &ext_sources,
                 source_msg.as_deref(),
                 live_procs_count,
+            ),
+            SettingsTab::GroupHub => self.render_group_hub_tab(
+                &prefs,
+                &hub_settings,
+                &hub_states,
+                hub_status_message.as_deref(),
+                hub_audit_open_id.as_deref(),
+                &hub_manual_url,
+                &hub_manual_token,
+                &hub_manual_email,
             ),
             SettingsTab::General => self.render_general_tab(
                 &prefs,
@@ -207,6 +226,7 @@ impl Render for SettingsWindowView {
                             ))
                             .child(self.tab_button("面板布局", SettingsTab::Panel, tab))
                             .child(self.tab_button("数据与同步", SettingsTab::Data, tab))
+                            .child(self.tab_button("群组云同步", SettingsTab::GroupHub, tab))
                             .child(self.tab_button("通用与告警", SettingsTab::General, tab)),
                     ),
             )
@@ -1790,6 +1810,512 @@ impl SettingsWindowView {
             }),
         ))
         .into_any_element()
+    }
+
+    // MARK: - Tab 4: Group Hub (Standalone / Cloudflare Free / VPS Self-Hosted; Shared Pool & Independent Pool)
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_group_hub_tab(
+        &self,
+        prefs: &AppPreferences,
+        hub: &HubSettings,
+        states: &[HubConnectionRuntimeState],
+        status_message: Option<&str>,
+        audit_open_id: Option<&str>,
+        manual_url: &str,
+        manual_token: &str,
+        manual_email: &str,
+    ) -> AnyElement {
+        let is_connected = hub.mode == HubRunMode::Connected;
+        let is_cf = hub.preferred_deploy == HubDeployHint::Cloudflare;
+
+        let st_standalone = self.state.clone();
+        let st_connected = self.state.clone();
+        let st_dep_cf = self.state.clone();
+        let st_dep_vps = self.state.clone();
+        let st_invite = self.state.clone();
+        let st_paste_url = self.state.clone();
+        let st_clear_url = self.state.clone();
+        let st_paste_tok = self.state.clone();
+        let st_paste_mail = self.state.clone();
+        let st_clear_mail = self.state.clone();
+        let st_connect = self.state.clone();
+        let st_sync_all = self.state.clone();
+
+        let mode_segment = div()
+            .p(px(2.0))
+            .rounded(px(7.0))
+            .bg(Palette::control_surface())
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(action_pill(
+                "hub-mode-standalone".into(),
+                "单机模式".into(),
+                !is_connected,
+                move |cx| {
+                    st_standalone.update(cx, |s, cx| s.set_hub_mode(HubRunMode::Standalone, cx));
+                },
+            ))
+            .child(action_pill(
+                "hub-mode-connected".into(),
+                "云同步模式".into(),
+                is_connected,
+                move |cx| {
+                    st_connected.update(cx, |s, cx| s.set_hub_mode(HubRunMode::Connected, cx));
+                },
+            ));
+
+        let deploy_segment = div()
+            .p(px(2.0))
+            .rounded(px(7.0))
+            .bg(Palette::control_surface())
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(action_pill(
+                "hub-dep-cf".into(),
+                "Cloudflare 免费层".into(),
+                is_cf,
+                move |cx| {
+                    st_dep_cf.update(cx, |s, cx| {
+                        s.set_hub_preferred_deploy(HubDeployHint::Cloudflare, cx)
+                    });
+                },
+            ))
+            .child(action_pill(
+                "hub-dep-vps".into(),
+                "VPS / NAS 自托管".into(),
+                !is_cf,
+                move |cx| {
+                    st_dep_vps.update(cx, |s, cx| {
+                        s.set_hub_preferred_deploy(HubDeployHint::Vps, cx)
+                    });
+                },
+            ));
+
+        let mut mode_card = section_card("运行模式与私有后端")
+            .child(setting_row(
+                "客户端工作模式",
+                if is_connected {
+                    "云同步模式：同时支持家庭组共享池与多账号/多设备独立池（变更防抖、仅传纯数值）"
+                } else {
+                    "单机纯本地模式（默认）：零服务器、零联网上报，100% 本地监控"
+                },
+                mode_segment.into_any_element(),
+            ))
+            .child(setting_row(
+                "私有 Hub 部署形态",
+                if is_cf {
+                    "Cloudflare Workers + D1（0 元免费层 10 万次/天，谁用谁部署自己的实例）"
+                } else {
+                    "Docker / VPS / 局域网 NAS + SQLite WAL（无请求次数上限，支持内网 HTTP 与公网 HTTPS）"
+                },
+                deploy_segment.into_any_element(),
+            ));
+
+        if let Some(msg) = status_message {
+            mode_card = mode_card.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(7.0))
+                    .bg(Palette::sub_surface())
+                    .border_1()
+                    .border_color(Palette::card_border())
+                    .text_size(px(11.0))
+                    .text_color(Palette::accent())
+                    .child(msg.to_string()),
+            );
+        }
+
+        let url_display = if manual_url.is_empty() {
+            if is_cf {
+                "未填写（示例：https://my-hub.xxx.workers.dev）".to_string()
+            } else {
+                "未填写（示例：https://hub.example.com 或 http://192.168.1.10:8787）".to_string()
+            }
+        } else {
+            manual_url.to_string()
+        };
+        let token_display = if manual_token.is_empty() {
+            "未填写（从私有看板添加成员后复制 aum_... 访问密钥）".to_string()
+        } else {
+            let prefix: String = manual_token.chars().take(8).collect();
+            format!("{prefix}••••••••（已粘贴 {} 字符）", manual_token.len())
+        };
+        let email_display = if manual_email.is_empty() {
+            "留空则沿用服务端绑定邮箱（绑定后切到个人号自动暂停上报防混算）".to_string()
+        } else {
+            manual_email.to_string()
+        };
+
+        let join_card = section_card("接入群组（邀请码一键加入 / 手动配置）")
+            .child(setting_row(
+                "邀请码一键加入（推荐）",
+                "先复制看板生成的 aum-hub://join?d=... 邀请码，点右侧按钮自动识别地址、模式与密钥",
+                action_pill(
+                    "hub-btn-join-clip".into(),
+                    "粘贴邀请码并加入".into(),
+                    true,
+                    move |cx| {
+                        let clip = cx
+                            .read_from_clipboard()
+                            .and_then(|c| c.text())
+                            .unwrap_or_default();
+                        st_invite.update(cx, |s, cx| s.join_hub_invite(clip, cx));
+                    },
+                ),
+            ))
+            .child(setting_row(
+                "手动配置 · 服务端网址",
+                url_display,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(action_pill(
+                        "hub-paste-url".into(),
+                        "粘贴网址".into(),
+                        false,
+                        move |cx| {
+                            if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                                let clean = txt.trim().to_string();
+                                st_paste_url.update(cx, |s, cx| {
+                                    s.hub_settings.preferred_deploy =
+                                        HubDeployHint::from_url_hint(&clean);
+                                    s.hub_manual_url = clean;
+                                    cx.notify();
+                                });
+                            }
+                        },
+                    ))
+                    .when(!manual_url.is_empty(), |el| {
+                        el.child(action_pill(
+                            "hub-clear-url".into(),
+                            "清空".into(),
+                            false,
+                            move |cx| {
+                                st_clear_url.update(cx, |s, cx| {
+                                    s.hub_manual_url.clear();
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                    })
+                    .into_any_element(),
+            ))
+            .child(setting_row(
+                "手动配置 · 成员 Token",
+                token_display,
+                action_pill(
+                    "hub-paste-token".into(),
+                    "粘贴 Token".into(),
+                    false,
+                    move |cx| {
+                        if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                            st_paste_tok.update(cx, |s, cx| {
+                                s.hub_manual_token = txt.trim().to_string();
+                                cx.notify();
+                            });
+                        }
+                    },
+                ),
+            ))
+            .child(setting_row(
+                "手动配置 · 绑定邮箱（可选）",
+                email_display,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(action_pill(
+                        "hub-paste-email".into(),
+                        "粘贴邮箱".into(),
+                        false,
+                        move |cx| {
+                            if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                                st_paste_mail.update(cx, |s, cx| {
+                                    s.hub_manual_email = txt.trim().to_ascii_lowercase();
+                                    cx.notify();
+                                });
+                            }
+                        },
+                    ))
+                    .when(!manual_email.is_empty(), |el| {
+                        el.child(action_pill(
+                            "hub-clear-email".into(),
+                            "清空".into(),
+                            false,
+                            move |cx| {
+                                st_clear_mail.update(cx, |s, cx| {
+                                    s.hub_manual_email.clear();
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                    })
+                    .child(action_pill(
+                        "hub-btn-manual-connect".into(),
+                        "测试并接入".into(),
+                        !manual_url.is_empty() && !manual_token.is_empty(),
+                        move |cx| {
+                            st_connect.update(cx, |s, cx| s.connect_hub_manual(cx));
+                        },
+                    ))
+                    .into_any_element(),
+            ));
+
+        let mut list_card = section_card("已接入群组（支持共享池 + 独立池并存）");
+        if states.is_empty() {
+            list_card = list_card.child(
+                div()
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(Palette::sub_surface())
+                    .text_size(px(11.0))
+                    .text_color(Palette::tertiary())
+                    .child("尚未加入任何群组。部署仓库内置的 hub/（Cloudflare 免费层或 VPS Docker）创建群组后，粘贴邀请码即可秒连，绝不上传对话正文或 Google 凭据。"),
+            );
+        } else {
+            if is_connected {
+                list_card = list_card.child(setting_row(
+                    format!("共接入 {} 个私有群组", states.len()),
+                    "仅在本地用量变化后防抖同步（单次 POST 完成上传与拉取），随时可自查原始 JSON",
+                    action_pill(
+                        "hub-sync-all".into(),
+                        "全部立即同步".into(),
+                        false,
+                        move |cx| {
+                            st_sync_all.update(cx, |s, cx| s.sync_hub_now(None, cx));
+                        },
+                    ),
+                ));
+            }
+
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            for st in states {
+                let conn_id = st.connection_id.clone();
+                let url_for_open = st.server_url.clone();
+                let enabled = st.enabled;
+                let audit_open = audit_open_id == Some(conn_id.as_str());
+
+                let st_sync_one = self.state.clone();
+                let st_audit = self.state.clone();
+                let st_toggle = self.state.clone();
+                let st_remove = self.state.clone();
+
+                let sync_age = st
+                    .last_sync_at_ms
+                    .map(|ts| {
+                        let secs = ((now_ms - ts).max(0) as f64) / 1000.0;
+                        format!("上次同步 {}", format_relative_age(secs, true))
+                    })
+                    .unwrap_or_else(|| "尚未同步".to_string());
+
+                let summary_line = if let Some(ref err) = st.last_error {
+                    format!("同步异常：{err}")
+                } else if st.email_mismatch_paused {
+                    format!("当前登录账号非绑定邮箱（{}），已自动暂停上报防混算", st.bound_email)
+                } else if let Some(ref snap) = st.snapshot {
+                    match snap.group.mode {
+                        HubPoolMode::SharedPool => {
+                            let my_slice = snap
+                                .self_member
+                                .as_ref()
+                                .map(|m| {
+                                    format!(
+                                        "我的 Gemini {:.1}%/{:.0}% · 3P {:.1}%/{:.0}%",
+                                        m.gemini_share_of_pool_pct,
+                                        m.quota_gemini_pct,
+                                        m.third_party_share_of_pool_pct,
+                                        m.quota_third_party_pct
+                                    )
+                                })
+                                .unwrap_or_default();
+                            format!(
+                                "全车 7 日 {} · {} 人 / {} 设备 · {}",
+                                prefs.format_money(snap.totals.week_cost_usd),
+                                snap.totals.member_count,
+                                snap.totals.active_devices,
+                                my_slice
+                            )
+                        }
+                        HubPoolMode::IndependentPool => {
+                            format!(
+                                "{} 个独立账号 · {} 台设备 · 7 日合计 {}",
+                                snap.totals.member_count,
+                                snap.totals.active_devices,
+                                prefs.format_money(snap.totals.week_cost_usd)
+                            )
+                        }
+                    }
+                } else {
+                    format!("成员：{} · {} · {}", st.member_name, st.server_url, sync_age)
+                };
+
+                let cid_sync = conn_id.clone();
+                let cid_audit = conn_id.clone();
+                let cid_toggle = conn_id.clone();
+                let cid_remove = conn_id.clone();
+
+                let mut item_box = div()
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(Palette::sub_surface())
+                    .border_1()
+                    .border_color(Palette::card_border())
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(Palette::text())
+                                            .child(st.group_name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.5))
+                                            .rounded(px(4.0))
+                                            .bg(Palette::accent_pill_bg())
+                                            .text_size(px(9.5))
+                                            .text_color(Palette::accent_pill_text())
+                                            .child(st.pool_mode.label_zh()),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.5))
+                                            .rounded(px(4.0))
+                                            .bg(Palette::control_surface())
+                                            .text_size(px(9.5))
+                                            .text_color(Palette::secondary())
+                                            .child(st.deploy_hint.label_zh()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(Palette::tertiary())
+                                    .child(sync_age),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(if st.last_error.is_some() {
+                                Palette::critical()
+                            } else if st.email_mismatch_paused {
+                                Palette::warning()
+                            } else {
+                                Palette::secondary()
+                            })
+                            .child(summary_line),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(action_pill(
+                                SharedString::from(format!("hub-sync-{conn_id}")),
+                                "同步".into(),
+                                false,
+                                move |cx| {
+                                    st_sync_one.update(cx, |s, cx| {
+                                        s.sync_hub_now(Some(cid_sync.clone()), cx);
+                                    });
+                                },
+                            ))
+                            .child(action_pill(
+                                SharedString::from(format!("hub-web-{conn_id}")),
+                                "Web 看板 ↗".into(),
+                                false,
+                                move |_| {
+                                    let _ = platform::hub_sync::open_hub_dashboard_url(&url_for_open);
+                                },
+                            ))
+                            .child(action_pill(
+                                SharedString::from(format!("hub-audit-{conn_id}")),
+                                if audit_open {
+                                    "收起 JSON".into()
+                                } else {
+                                    "隐私审计 JSON".into()
+                                },
+                                audit_open,
+                                move |cx| {
+                                    st_audit.update(cx, |s, cx| {
+                                        s.toggle_hub_audit_view(cid_audit.clone(), cx);
+                                    });
+                                },
+                            ))
+                            .child(action_pill(
+                                SharedString::from(format!("hub-tog-{conn_id}")),
+                                if enabled { "已启用".into() } else { "已暂停".into() },
+                                enabled,
+                                move |cx| {
+                                    st_toggle.update(cx, |s, cx| {
+                                        s.toggle_hub_connection(cid_toggle.clone(), !enabled, cx);
+                                    });
+                                },
+                            ))
+                            .child(action_pill(
+                                SharedString::from(format!("hub-rm-{conn_id}")),
+                                "退出".into(),
+                                false,
+                                move |cx| {
+                                    st_remove.update(cx, |s, cx| {
+                                        s.remove_hub_connection(cid_remove.clone(), cx);
+                                    });
+                                },
+                            )),
+                    );
+
+                if audit_open {
+                    let preview = st
+                        .last_payload_json
+                        .as_deref()
+                        .unwrap_or("尚未执行同步（点上方「同步」后即可查看完整上报纯数值 JSON）");
+                    let snippet: String = preview.lines().take(18).collect::<Vec<_>>().join("\n");
+                    item_box = item_box.child(
+                        div()
+                            .p(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(Palette::settings_bg())
+                            .border_1()
+                            .border_color(Palette::divider())
+                            .text_size(px(9.5))
+                            .text_color(Palette::secondary())
+                            .child(snippet),
+                    );
+                }
+
+                list_card = list_card.child(item_box);
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(mode_card)
+            .child(join_card)
+            .child(list_card)
+            .into_any_element()
     }
 }
 

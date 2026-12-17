@@ -336,6 +336,8 @@ fn resolve_focused_session(
 impl Render for DashboardWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app_state = self.state.read(cx);
+        let hub_connected = app_state.hub_settings.mode == usage_core::HubRunMode::Connected;
+        let hub_states = app_state.hub_states.clone();
         let snapshot = app_state.snapshot.clone();
         let prefs = app_state.prefs.clone();
         let period = app_state.selected_period;
@@ -422,6 +424,18 @@ impl Render for DashboardWindowView {
                                 c,
                                 cx,
                             ))
+                            .when(
+                                hub_connected
+                                    && hub_states.iter().any(|s| s.enabled && s.snapshot.is_some()),
+                                |el| {
+                                    el.child(self.render_hub_overview_card(
+                                        &hub_states,
+                                        &prefs,
+                                        c,
+                                        cx,
+                                    ))
+                                },
+                            )
                             .child(self.render_sessions_section(
                                 &snapshot,
                                 focused_session
@@ -741,9 +755,216 @@ impl DashboardWindowView {
                             .text_color(c.secondary)
                             .child(format!("⚙ {billing_label}")),
                     )
-                    .child(div().text_color(c.tertiary).child("v0.7.0")),
+                    .child(
+                        div()
+                            .text_color(c.tertiary)
+                            .child(format!("v{}", usage_core::CURRENT_APP_VERSION)),
+                    ),
             )
             .into_any_element()
+    }
+
+    fn render_hub_overview_card(
+        &self,
+        hub_states: &[usage_core::HubConnectionRuntimeState],
+        prefs: &AppPreferences,
+        c: DashColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut wrapper = div().flex().flex_col().gap(px(10.0));
+        for st in hub_states.iter().filter(|s| s.enabled && s.snapshot.is_some()) {
+            let Some(ref snap) = st.snapshot else {
+                continue;
+            };
+            let is_shared = snap.group.mode == usage_core::HubPoolMode::SharedPool;
+            let url_open = st.server_url.clone();
+            let on_manage = cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |s, cx| {
+                    s.set_settings_tab(crate::ui::settings::SettingsTab::GroupHub, cx);
+                });
+                this.dispatch(PlatformEvent::OpenSettings, cx);
+            });
+
+            let mut card = div()
+                .p(px(14.0))
+                .rounded(px(10.0))
+                .bg(c.drawer_bg)
+                .border_1()
+                .border_color(c.divider)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c.text)
+                                        .child(format!("群组看板 · {}", snap.group.name)),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded_full()
+                                        .bg(c.control_bg)
+                                        .text_size(px(10.0))
+                                        .text_color(c.accent)
+                                        .child(snap.group.mode.label_zh()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded_full()
+                                        .bg(c.control_bg)
+                                        .text_size(px(10.0))
+                                        .text_color(c.secondary)
+                                        .child(st.deploy_hint.label_zh()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(c.secondary)
+                                        .child(format!(
+                                            "{} 成员 · {} 设备 · 7日 {}",
+                                            snap.totals.member_count,
+                                            snap.totals.active_devices,
+                                            prefs.format_money(snap.totals.week_cost_usd)
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("dash-hub-web-{}", st.connection_id)))
+                                        .px(px(7.0))
+                                        .py(px(2.5))
+                                        .rounded(px(5.0))
+                                        .bg(c.control_bg)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c.row_hover_bg))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                            let _ = platform::hub_sync::open_hub_dashboard_url(
+                                                &url_open,
+                                            );
+                                        })
+                                        .text_size(px(10.5))
+                                        .text_color(c.accent)
+                                        .child("Web 看板 ↗"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("dash-hub-cfg-{}", st.connection_id)))
+                                        .px(px(7.0))
+                                        .py(px(2.5))
+                                        .rounded(px(5.0))
+                                        .bg(c.control_bg)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c.row_hover_bg))
+                                        .on_mouse_down(MouseButton::Left, on_manage)
+                                        .text_size(px(10.5))
+                                        .text_color(c.secondary)
+                                        .child("配置"),
+                                ),
+                        ),
+                );
+
+            for m in snap.members.iter().take(8) {
+                let right_detail = if is_shared {
+                    format!(
+                        "Gemini {:.1}%/{:.0}% · 3P {:.1}%/{:.0}% · 7日 {}",
+                        m.gemini_share_of_pool_pct,
+                        m.quota_gemini_pct,
+                        m.third_party_share_of_pool_pct,
+                        m.quota_third_party_pct,
+                        prefs.format_money(m.week_cost_usd)
+                    )
+                } else if let Some(ref iq) = m.independent_quota {
+                    if iq.has_snapshot {
+                        format!(
+                            "Gemini 5h {:.0}% / 周 {:.0}% · 3P 周 {:.0}% · 7日 {}",
+                            iq.gemini_5h_used_pct.unwrap_or(0.0),
+                            iq.gemini_weekly_used_pct.unwrap_or(0.0),
+                            iq.third_party_weekly_used_pct.unwrap_or(0.0),
+                            prefs.format_money(m.week_cost_usd)
+                        )
+                    } else {
+                        format!(
+                            "{} 台设备 · 7日 {}",
+                            m.device_count,
+                            prefs.format_money(m.week_cost_usd)
+                        )
+                    }
+                } else {
+                    format!(
+                        "{} 台设备 · 7日 {}",
+                        m.device_count,
+                        prefs.format_money(m.week_cost_usd)
+                    )
+                };
+
+                let status_color = if m.locked || m.gemini_over_quota || m.third_party_over_quota {
+                    c.badge_hard_fg
+                } else {
+                    c.secondary
+                };
+
+                card = card.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(c.control_bg)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c.text)
+                                        .child(m.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(c.tertiary)
+                                        .child(format!("{} 台设备", m.device_count)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(status_color)
+                                .child(right_detail),
+                        ),
+                );
+            }
+
+            wrapper = wrapper.child(card);
+        }
+
+        wrapper.into_any_element()
     }
 
     fn render_rail_speed(

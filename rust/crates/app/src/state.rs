@@ -10,8 +10,9 @@ use gpui::{
 use platform::{NativeHostState, PanelAnchor, PlatformEvent, PlatformHost};
 use usage_core::{
     AppPreferences, AppUpdateInfo, BridgeStatus, DEFAULT_RELEASES_PAGE_URL, ExternalSourceRecord,
-    FloatingWidgetMode, LiveProcessInfo, MonitorSnapshot, NotificationSeverity,
-    SessionDetailsBuildResult, SpendPeriod, UpdateCheckResult, UpdatePhase,
+    FloatingWidgetMode, HubConnectionRuntimeState, HubDeployHint, HubRunMode, HubSettings,
+    LiveProcessInfo, MonitorSnapshot, NotificationSeverity, SessionDetailsBuildResult, SpendPeriod,
+    UpdateCheckResult, UpdatePhase,
 };
 
 use crate::ui::dashboard::{DASHBOARD_HEIGHT_DIP, DASHBOARD_WIDTH_DIP, DashboardWindowView};
@@ -58,6 +59,13 @@ pub struct AppState {
     pub update_status_text: Option<String>,
     pub update_notes_visible: bool,
     pub last_notified_update_version: Option<String>,
+    pub hub_settings: HubSettings,
+    pub hub_states: Vec<HubConnectionRuntimeState>,
+    pub hub_status_message: Option<String>,
+    pub hub_audit_open_id: Option<String>,
+    pub hub_manual_url: String,
+    pub hub_manual_token: String,
+    pub hub_manual_email: String,
 }
 
 impl AppState {
@@ -104,6 +112,13 @@ impl AppState {
             update_status_text: None,
             update_notes_visible: false,
             last_notified_update_version: None,
+            hub_settings: HubSettings::default(),
+            hub_states: Vec::new(),
+            hub_status_message: None,
+            hub_audit_open_id: None,
+            hub_manual_url: String::new(),
+            hub_manual_token: String::new(),
+            hub_manual_email: String::new(),
         }
     }
 
@@ -143,6 +158,16 @@ impl AppState {
                     self.loading_session_id = None;
                 }
                 self.loaded_session_details = Some((conversation_id, details));
+                cx.notify();
+            }
+            WorkerMessage::HubStateUpdated {
+                settings,
+                states,
+                status_message,
+            } => {
+                self.hub_settings = settings;
+                self.hub_states = states;
+                self.hub_status_message = status_message;
                 cx.notify();
             }
         }
@@ -444,6 +469,112 @@ impl AppState {
             .map(|u| u.release_url.as_str())
             .unwrap_or(DEFAULT_RELEASES_PAGE_URL);
         let _ = platform::updater::open_url_in_browser(url);
+    }
+
+    pub fn set_hub_mode(&mut self, mode: HubRunMode, cx: &mut Context<Self>) {
+        self.hub_settings.mode = mode;
+        if let Some(ref worker) = self.worker {
+            if let Ok(guard) = worker.lock() {
+                guard.set_hub_mode(mode);
+            }
+        } else {
+            self.hub_status_message = Some(match mode {
+                HubRunMode::Standalone => "已切换为单机纯本地模式（零联网上报）".to_string(),
+                HubRunMode::Connected => "已切换为云同步模式（演示模式不发送网络请求）".to_string(),
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn set_hub_preferred_deploy(&mut self, deploy: HubDeployHint, cx: &mut Context<Self>) {
+        self.hub_settings.preferred_deploy = deploy;
+        if let Some(ref worker) = self.worker {
+            if let Ok(guard) = worker.lock() {
+                guard.set_hub_preferred_deploy(deploy);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn join_hub_invite(&mut self, raw_invite: String, cx: &mut Context<Self>) {
+        let trimmed = raw_invite.trim().to_string();
+        if trimmed.is_empty() {
+            self.hub_status_message =
+                Some("剪贴板为空，请先复制看板生成的邀请码（aum-hub://join?...）".to_string());
+            cx.notify();
+            return;
+        }
+        if let Some(ref worker) = self.worker {
+            self.hub_status_message = Some("正在解析并验证邀请码…".to_string());
+            if let Ok(guard) = worker.lock() {
+                guard.join_hub_invite(trimmed);
+            }
+        } else {
+            self.hub_status_message = Some("演示模式暂不连接真实 Hub 服务器".to_string());
+        }
+        cx.notify();
+    }
+
+    pub fn connect_hub_manual(&mut self, cx: &mut Context<Self>) {
+        let url = self.hub_manual_url.trim().to_string();
+        let token = self.hub_manual_token.trim().to_string();
+        let email = self.hub_manual_email.trim().to_string();
+        let deploy = self.hub_settings.preferred_deploy;
+        if url.is_empty() || token.is_empty() {
+            self.hub_status_message =
+                Some("请先粘贴服务端网址（Cloudflare / VPS）和访问密钥 Token".to_string());
+            cx.notify();
+            return;
+        }
+        if let Some(ref worker) = self.worker {
+            self.hub_status_message = Some(format!("正在测试连接 {url} …"));
+            if let Ok(guard) = worker.lock() {
+                guard.connect_hub_manual(url, token, deploy, email);
+            }
+        } else {
+            self.hub_status_message = Some("演示模式暂不连接真实 Hub 服务器".to_string());
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_hub_connection(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(ref worker) = self.worker {
+            if let Ok(guard) = worker.lock() {
+                guard.toggle_hub_connection(id, enabled);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn remove_hub_connection(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.hub_audit_open_id.as_deref() == Some(id.as_str()) {
+            self.hub_audit_open_id = None;
+        }
+        if let Some(ref worker) = self.worker {
+            if let Ok(guard) = worker.lock() {
+                guard.remove_hub_connection(id);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn sync_hub_now(&mut self, connection_id: Option<String>, cx: &mut Context<Self>) {
+        if let Some(ref worker) = self.worker {
+            self.hub_status_message = Some("正在与私有 Hub 双向同步…".to_string());
+            if let Ok(guard) = worker.lock() {
+                guard.sync_hub_now(connection_id);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_hub_audit_view(&mut self, connection_id: String, cx: &mut Context<Self>) {
+        if self.hub_audit_open_id.as_deref() == Some(connection_id.as_str()) {
+            self.hub_audit_open_id = None;
+        } else {
+            self.hub_audit_open_id = Some(connection_id);
+        }
+        cx.notify();
     }
 }
 

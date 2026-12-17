@@ -1,0 +1,14 @@
+services:
+  aum-hub:
+    build: .
+    container_name: aum-hub
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDR:-127.0.0.1:8787}:8787"
+    environment:
+      - AGY_HUB_ADMIN_KEY=${AGY_HUB_ADMIN_KEY:?Set AGY_HUB_ADMIN_KEY in .env}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      - TRUST_PROXY=${TRUST_PROXY:-1}
+      - DATA_DIR=/data
+    volumes:
+      - ./data:/data

@@ -7,8 +7,9 @@ use gpui::{
 };
 use platform::{PanelAnchor, PlatformEvent};
 use usage_core::{
-    AppPreferences, LiveProcessInfo, ProcessKind, QuotaBucket, QuotaSummary, RoutingAlertSummary,
-    RoutingHealthStatus, SectionDensity, SpendPeriod, format_compact_tokens, format_relative_age,
+    AppPreferences, HubConnectionRuntimeState, HubPoolMode, HubRunMode, LiveProcessInfo,
+    ProcessKind, QuotaBucket, QuotaSummary, RoutingAlertSummary, RoutingHealthStatus,
+    SectionDensity, SpendPeriod, format_compact_tokens, format_relative_age,
 };
 
 use crate::state::{
@@ -199,6 +200,8 @@ impl Render for MainPanelView {
         let sync_status_message = app_state.sync_status_message.clone();
         let bridge_installed = app_state.bridge_status.is_installed();
         let has_update_badge = app_state.shows_settings_update_badge();
+        let hub_connected = app_state.hub_settings.mode == HubRunMode::Connected;
+        let hub_states = app_state.hub_states.clone();
         let spend = snapshot.spend_for(period).clone();
 
         let state_for_esc = self.state.clone();
@@ -281,6 +284,20 @@ impl Render for MainPanelView {
                 &prefs,
                 cx,
             ));
+            need_divider = true;
+        }
+
+        if hub_connected {
+            let active_groups: Vec<&HubConnectionRuntimeState> = hub_states
+                .iter()
+                .filter(|st| st.enabled && st.snapshot.is_some())
+                .collect();
+            if !active_groups.is_empty() {
+                if need_divider {
+                    body = body.child(hairline());
+                }
+                body = body.child(self.render_hub_section(&active_groups, &prefs, cx));
+            }
         }
 
         div()
@@ -1782,6 +1799,210 @@ impl MainPanelView {
             })
             .child(label)
             .into_any_element()
+    }
+
+    fn render_hub_section(
+        &self,
+        active_groups: &[&HubConnectionRuntimeState],
+        prefs: &AppPreferences,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let on_open_hub_settings = cx.listener(|this, _, window, cx| {
+            let st = this.state.clone();
+            st.update(cx, |s, cx| {
+                s.set_settings_tab(SettingsTab::GroupHub, cx);
+            });
+            dismiss_current_panel_window(&st, window, cx);
+            cx.defer(move |cx| {
+                handle_platform_event(&st, PlatformEvent::OpenSettings, cx);
+            });
+        });
+
+        let mut container = div()
+            .px(px(16.0))
+            .py(px(11.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Palette::secondary())
+                            .child("群组云同步"),
+                    )
+                    .child(
+                        div()
+                            .id("panel-open-hub-settings")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Palette::hover_surface()))
+                            .on_mouse_down(MouseButton::Left, on_open_hub_settings)
+                            .text_size(px(10.0))
+                            .text_color(Palette::accent())
+                            .child("管理 ›"),
+                    ),
+            );
+
+        for st in active_groups.iter().take(2) {
+            let Some(ref snap) = st.snapshot else {
+                continue;
+            };
+            let mode_tag = match snap.group.mode {
+                HubPoolMode::SharedPool => "共享池",
+                HubPoolMode::IndependentPool => "独立池",
+            };
+            let mut card = div()
+                .p(px(9.0))
+                .rounded(px(8.0))
+                .bg(Palette::sub_surface())
+                .border_1()
+                .border_color(Palette::card_border())
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(Palette::text())
+                                        .child(snap.group.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(Palette::accent_pill_bg())
+                                        .text_size(px(9.0))
+                                        .text_color(Palette::accent_pill_text())
+                                        .child(mode_tag),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(Palette::secondary())
+                                .child(format!(
+                                    "7日 {}",
+                                    prefs.format_money(snap.totals.week_cost_usd)
+                                )),
+                        ),
+                );
+
+            match snap.group.mode {
+                HubPoolMode::SharedPool => {
+                    if let Some(ref me) = snap.self_member {
+                        let g_color = if me.gemini_over_quota {
+                            Palette::critical()
+                        } else if me.gemini_quota_usage_pct >= 80.0 {
+                            Palette::warning()
+                        } else {
+                            Palette::live_green()
+                        };
+                        let t_color = if me.third_party_over_quota {
+                            Palette::critical()
+                        } else {
+                            Palette::accent()
+                        };
+                        card = card.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(10.5))
+                                .child(
+                                    div().text_color(g_color).child(format!(
+                                        "我的 Gemini {:.1}%/{:.0}%",
+                                        me.gemini_share_of_pool_pct, me.quota_gemini_pct
+                                    )),
+                                )
+                                .child(
+                                    div().text_color(t_color).child(format!(
+                                        "3P {:.1}%/{:.0}%",
+                                        me.third_party_share_of_pool_pct, me.quota_third_party_pct
+                                    )),
+                                ),
+                        );
+                    }
+                    let top_line: String = snap
+                        .members
+                        .iter()
+                        .take(3)
+                        .map(|m| format!("{} {:.0}%", m.name, m.gemini_share_of_pool_pct))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    if !top_line.is_empty() {
+                        card = card.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(Palette::tertiary())
+                                .truncate()
+                                .child(top_line),
+                        );
+                    }
+                }
+                HubPoolMode::IndependentPool => {
+                    for m in snap.members.iter().take(3) {
+                        let quota_txt = m
+                            .independent_quota
+                            .as_ref()
+                            .filter(|q| q.has_snapshot)
+                            .map(|q| {
+                                format!(
+                                    "5h {:.0}% · 周 {:.0}%",
+                                    q.gemini_5h_used_pct.unwrap_or(0.0),
+                                    q.gemini_weekly_used_pct.unwrap_or(0.0)
+                                )
+                            })
+                            .unwrap_or_else(|| format!("{} 设备", m.device_count));
+                        card = card.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(10.0))
+                                .child(
+                                    div()
+                                        .text_color(Palette::secondary())
+                                        .truncate()
+                                        .child(m.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(Palette::tertiary())
+                                        .child(format!(
+                                            "{quota_txt} · {}",
+                                            prefs.format_money(m.week_cost_usd)
+                                        )),
+                                ),
+                        );
+                    }
+                }
+            }
+
+            container = container.child(card);
+        }
+
+        container.into_any_element()
     }
 
     fn render_footer(

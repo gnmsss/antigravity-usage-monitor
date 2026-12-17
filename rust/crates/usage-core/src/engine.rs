@@ -14,6 +14,7 @@ use crate::external_sources::{
 };
 use crate::formatting::format_currency_compact;
 use crate::fs_safe::{file_identity_token, metadata_is_symlink_or_reparse};
+use crate::hub::{HubBucketEntry, aggregate_hub_daily_buckets};
 use crate::ledger::UsageLedger;
 use crate::models::{
     ActiveAgentSummary, DailyUsagePoint, ModelSpendItem, MonitorSnapshot, OutputSpeedStats,
@@ -81,6 +82,8 @@ pub struct DashboardReport {
     pub unread_routing_event_keys: Vec<String>,
     pub external_source_labels: Vec<String>,
     pub baseline_revision: String,
+    #[serde(default)]
+    pub hub_daily_buckets: Vec<HubBucketEntry>,
 }
 
 pub struct UsageMonitorEngine {
@@ -208,6 +211,8 @@ impl UsageMonitorEngine {
         ext_labels.sort();
         ext_labels.dedup();
 
+        let hub_daily_buckets = aggregate_hub_daily_buckets(&visible_records, now_ms, 30);
+
         DashboardReport {
             schema_version: 1,
             generated_at_ms: now_ms,
@@ -226,6 +231,7 @@ impl UsageMonitorEngine {
             unread_routing_event_keys: unread_keys,
             external_source_labels: ext_labels,
             baseline_revision: agg.baseline_revision,
+            hub_daily_buckets,
         }
     }
 

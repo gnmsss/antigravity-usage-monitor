@@ -212,6 +212,14 @@ impl Palette {
         }
     }
 
+    pub fn warning() -> Hsla {
+        if Self::is_light() {
+            hex(0xD97706, 1.0)
+        } else {
+            hex(0xE3A24B, 1.0)
+        }
+    }
+
     pub fn critical() -> Hsla {
         if Self::is_light() {
             hex(0xDC2626, 1.0)

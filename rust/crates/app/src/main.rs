@@ -200,6 +200,100 @@ fn main() {
         return;
     }
 
+    // 4c. CLI Group Hub join (`--hub-join <aum-hub://join?d=...>`)
+    if let Some(invite_raw) = arg_value(&args, "--hub-join") {
+        let opts = build_cli_engine_options(&args);
+        let paths = resolve_paths(&opts.path_options);
+        let invite = match usage_core::parse_invite_code(&invite_raw) {
+            Ok(inv) => inv,
+            Err(err) => {
+                eprintln!("HUB_JOIN_FAILED: {err}");
+                std::process::exit(1);
+            }
+        };
+        let now_ms = Utc::now().timestamp_millis();
+        let mut conn = invite.into_connection(now_ms);
+        match platform::hub_sync::probe_hub_member(&conn.server_url, &conn.token) {
+            Ok(probe) => {
+                conn.group_name = probe.group.name;
+                conn.pool_mode = probe.group.mode;
+                conn.member_name = probe.member.name;
+                conn.bound_email = probe.member.bound_email;
+                conn.deploy_hint = probe.deploy_hint;
+                let mut store = usage_core::HubSettingsStore::new(paths.hub_settings_path);
+                let mut settings = store.load();
+                settings.preferred_deploy = conn.deploy_hint;
+                settings.upsert_connection(conn.clone());
+                if !store.save(&settings) {
+                    eprintln!("HUB_JOIN_FAILED: failed to save hub config");
+                    std::process::exit(1);
+                }
+                println!(
+                    "HUB_JOINED: {} ({}) via {}",
+                    conn.group_name,
+                    conn.pool_mode.label_zh(),
+                    conn.server_url
+                );
+            }
+            Err(err) => {
+                eprintln!("HUB_JOIN_FAILED: {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // 4d. CLI Group Hub one-shot sync (`--hub-sync-once`)
+    if args.iter().any(|a| a == "--hub-sync-once") {
+        let opts = build_cli_engine_options(&args);
+        let paths = resolve_paths(&opts.path_options);
+        let mut store = usage_core::HubSettingsStore::new(paths.hub_settings_path);
+        let settings = store.load();
+        if !settings.has_active_connections() {
+            println!("HUB_STANDALONE: no active group hub connections");
+            return;
+        }
+        let mut engine = UsageMonitorEngine::new(opts);
+        let now_ms = Utc::now().timestamp_millis();
+        let report = engine.refresh(now_ms, false);
+        let device_id = platform::hub_sync::stable_device_id();
+        let req = usage_core::build_hub_sync_request(
+            &report.hub_daily_buckets,
+            &report.official_quota,
+            &device_id,
+            now_ms,
+        );
+        let mut exit_code = 0;
+        for conn in settings.connections.iter().filter(|c| c.enabled) {
+            if !usage_core::account_matches_bound_email(
+                &conn.bound_email,
+                report.official_quota.email.as_deref(),
+            ) {
+                println!("HUB_SKIPPED_EMAIL: {} ({})", conn.group_name, conn.bound_email);
+                continue;
+            }
+            match platform::hub_sync::sync_hub_connection(conn, &req) {
+                Ok((snap, _)) => {
+                    println!(
+                        "HUB_SYNCED: {} ({}) members={} week_usd=${:.2}",
+                        snap.group.name,
+                        snap.group.mode.label_zh(),
+                        snap.totals.member_count,
+                        snap.totals.week_cost_usd
+                    );
+                }
+                Err(err) => {
+                    eprintln!("HUB_SYNC_FAILED ({}): {err}", conn.group_name);
+                    exit_code = 1;
+                }
+            }
+        }
+        if exit_code != 0 {
+            std::process::exit(exit_code);
+        }
+        return;
+    }
+
     let screenshot_dir = arg_value(&args, "--screenshot-dir").map(PathBuf::from);
     let theme_override = arg_value(&args, "--theme").and_then(|v| match v.to_ascii_lowercase().as_str() {
         "dark" => Some(ThemePreference::Dark),
@@ -334,6 +428,7 @@ fn main() {
                     st.settings_tab = match tab_name.to_ascii_lowercase().as_str() {
                         "panel" => SettingsTab::Panel,
                         "data" | "cli" | "official" | "sources" => SettingsTab::Data,
+                        "hub" | "group" | "family" | "sync" => SettingsTab::GroupHub,
                         "general" | "alerts" => SettingsTab::General,
                         _ => SettingsTab::MenuBar,
                     };
