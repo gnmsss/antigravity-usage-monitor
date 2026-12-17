@@ -7,6 +7,24 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-17
+
+### 新增
+
+- **三端应用内在线检查更新与一键原地升级（Windows / macOS / Linux）**
+  - 在 Rust + GPUI 跨平台客户端完整补齐与原版 Swift 客户端一致的在线升级能力：严格 HTTPS 域名白名单（含每一跳重定向校验）、强制 `SHA256SUMS.txt` 校验（失败即中止）、系统代理自动探测（环境变量 + Windows 注册表系统代理 + macOS `scutil --proxy`）、实时下载进度条、可折叠中文更新说明、忽略当前版本、每 4 小时后台自动检查、系统通知与主面板底栏红点/蓝点徽标。
+  - 按当前安装形态自动选择最安全的原地升级与重启策略：支持 Windows 便携版 ZIP 原子替换 / NSIS 静默升级 / MSI 平滑覆盖升级、macOS `.app`（防符号链接校验 + Bundle ID 校验 + `codesign --verify --deep --strict` + 原子替换重启）、Linux AppImage 单文件原子替换及用户目录 `.tar.gz` 替换，并对只读系统 `.deb`/`.rpm` 安装给出精确包管理器升级指引。
+  - 新增 `--check-update` 无头命令行检查子命令。
+- **全架构与全包管理器分发渠道补齐**
+  - Release 自动构建矩阵全面覆盖 6 大桌面架构（Windows `x64` / `arm64`、Linux `x86_64` / `aarch64`、macOS `arm64` / `x64`）。
+  - Linux 新增 **`.deb`**（Debian/Ubuntu）、**`.rpm`**（Fedora/RHEL/openSUSE）与通用单文件 **`.AppImage`**（双架构 `x86_64` & `aarch64`）。
+  - 仓库直接内建 **macOS Homebrew Tap**（`Casks/`，含原版 Swift 与 Rust 双 Cask）、**Windows Scoop Bucket**（`bucket/`，支持 `64bit` 与 `arm64`）、**Windows Winget v1.6** 清单（`packaging/winget/`）与 **Arch Linux AUR**（`packaging/aur/PKGBUILD` & `.SRCINFO`），并由 `Scripts/update-package-manifests.sh` 随发版自动同步校验和。
+
+### 修复
+
+- **原版 Swift macOS 客户端在线更新适配**
+  - 将 Swift `UpdateChecker` 默认检查地址对齐至 `gnmsss/antigravity-usage-monitor`，并在资产筛选中显式排除 `*-Rust-*` 压缩包，确保 Swift 客户端始终精确升级到对应 Swift 版本。
+
 ## [0.7.0] - 2026-12-17
 
 ### 新增

@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: gnmsss.AntigravityUsageMonitor
+PackageVersion: 0.7.0
+PackageLocale: en-US
+Publisher: Antigravity Usage Monitor
+PublisherUrl: https://github.com/gnmsss/antigravity-usage-monitor
+PublisherSupportUrl: https://github.com/gnmsss/antigravity-usage-monitor/issues
+PackageName: Antigravity Usage Monitor
+PackageUrl: https://github.com/gnmsss/antigravity-usage-monitor
+License: MIT
+LicenseUrl: https://github.com/gnmsss/antigravity-usage-monitor/blob/main/LICENSE
+ShortDescription: Native Rust + GPUI desktop monitor for Antigravity official quota and local token usage
+Description: >-
+  Tracks official 5-hour and weekly Antigravity quota safe-pace lines from agy CLI
+  statusLine snapshots, paired with local read-only transcript analytics, cache savings,
+  and multi-agent collaboration breakdowns. Features a Direct2D taskbar dock, floating
+  capsule/ball, Light/Dark themes, and SHA-256 verified in-app updates.
+Moniker: antigravity-usage-monitor
+Tags:
+  - antigravity
+  - agy
+  - ai
+  - usage-monitor
+  - rust
+  - gpui
+ReleaseNotesUrl: https://github.com/gnmsss/antigravity-usage-monitor/releases/tag/v0.7.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

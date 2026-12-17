@@ -15,6 +15,7 @@ use crate::state::{
     AppState, dismiss_current_panel_window, handle_platform_event, open_dashboard_window,
 };
 use crate::theme::{Palette, hex};
+use crate::ui::settings::SettingsTab;
 use crate::ui::star_icon::{four_point_star, sparkline_canvas, speed_dot_chart_canvas};
 
 pub const PANEL_WIDTH_DIP: f32 = 356.0;
@@ -197,6 +198,7 @@ impl Render for MainPanelView {
         let sync_in_progress = app_state.sync_in_progress;
         let sync_status_message = app_state.sync_status_message.clone();
         let bridge_installed = app_state.bridge_status.is_installed();
+        let has_update_badge = app_state.shows_settings_update_badge();
         let spend = snapshot.spend_for(period).clone();
 
         let state_for_esc = self.state.clone();
@@ -309,7 +311,7 @@ impl Render for MainPanelView {
             ))
             .child(body)
             .child(hairline())
-            .child(self.render_footer(state_for_footer, is_refreshing, cx))
+            .child(self.render_footer(state_for_footer, is_refreshing, has_update_badge, cx))
     }
 }
 
@@ -1786,6 +1788,7 @@ impl MainPanelView {
         &self,
         state_for_actions: Entity<AppState>,
         is_refreshing: bool,
+        has_update_badge: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let st_settings = state_for_actions.clone();
@@ -1814,14 +1817,31 @@ impl MainPanelView {
                     .hover(|s| s.bg(Palette::hover_surface()))
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         let st = st_settings.clone();
+                        if has_update_badge {
+                            st.update(cx, |s, cx| {
+                                s.settings_tab = SettingsTab::General;
+                                s.update_notes_visible = true;
+                                cx.notify();
+                            });
+                        }
                         dismiss_current_panel_window(&st, window, cx);
                         cx.defer(move |cx| {
                             handle_platform_event(&st, PlatformEvent::OpenSettings, cx);
                         });
                     })
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
                     .text_size(px(11.5))
-                    .text_color(Palette::secondary())
-                    .child("⚙ 设置…"),
+                    .text_color(if has_update_badge {
+                        Palette::accent()
+                    } else {
+                        Palette::secondary()
+                    })
+                    .child("⚙ 设置…")
+                    .when(has_update_badge, |el| {
+                        el.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(Palette::accent()))
+                    }),
             )
             .child(
                 div()

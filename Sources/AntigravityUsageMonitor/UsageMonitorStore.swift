@@ -423,7 +423,7 @@ final class UsageMonitorStore {
 
     func openUpdateReleasePage() {
         let url = availableUpdate?.releaseURL
-            ?? URL(string: "https://github.com/cassianpan/antigravity-usage-monitor/releases/latest")!
+            ?? URL(string: "https://github.com/gnmsss/antigravity-usage-monitor/releases/latest")!
         NSWorkspace.shared.open(url)
     }
 

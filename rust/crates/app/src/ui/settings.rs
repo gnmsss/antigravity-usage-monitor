@@ -3,11 +3,15 @@ use gpui::{
     Window, div, prelude::*, px, rgba,
 };
 use usage_core::{
-    AppPreferences, BridgeStatus, CurrencyCode, ExternalSourceStatus, FloatingWidgetMode,
-    SectionDensity, ThemePreference, format_compact_tokens,
+    AppPreferences, AppUpdateInfo, BridgeStatus, CURRENT_APP_VERSION, CurrencyCode,
+    ExternalSourceStatus, FloatingWidgetMode, SectionDensity, ThemePreference, UpdatePhase,
+    extract_localized_release_notes, format_compact_tokens,
 };
 
-use crate::state::{AppState, reconcile_floating_window_mode, sync_floating_window};
+use crate::state::{
+    AppState, check_for_updates, install_available_update, reconcile_floating_window_mode,
+    sync_floating_window,
+};
 use crate::theme::{Palette, hex};
 use crate::ui::star_icon::four_point_star;
 
@@ -108,6 +112,11 @@ impl Render for SettingsWindowView {
         let source_msg = app.source_status_message.clone();
         let ext_sources = app.external_sources.clone();
         let live_procs_count = app.live_processes.len();
+        let update_phase = app.update_phase.clone();
+        let available_update = app.available_update.clone();
+        let update_status_text = app.update_status_text.clone();
+        let update_notes_visible = app.update_notes_visible;
+        let is_update_dismissed = app.is_update_dismissed();
 
         let content: AnyElement = match tab {
             SettingsTab::MenuBar => self.render_menubar_tab(&prefs, &snapshot, cx),
@@ -123,7 +132,15 @@ impl Render for SettingsWindowView {
                 source_msg.as_deref(),
                 live_procs_count,
             ),
-            SettingsTab::General => self.render_general_tab(&prefs, &snapshot.routing_alerts),
+            SettingsTab::General => self.render_general_tab(
+                &prefs,
+                &snapshot.routing_alerts,
+                &update_phase,
+                available_update.as_ref(),
+                update_status_text.as_deref(),
+                update_notes_visible,
+                is_update_dismissed,
+            ),
         };
 
         div()
@@ -168,7 +185,7 @@ impl Render for SettingsWindowView {
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(Palette::tertiary())
-                                    .child("v0.7.0 · Rust + GPUI"),
+                                    .child(format!("v{CURRENT_APP_VERSION} · Rust + GPUI")),
                             ),
                     )
                     .child(
@@ -1300,6 +1317,11 @@ impl SettingsWindowView {
         &self,
         prefs: &AppPreferences,
         routing_alerts: &usage_core::RoutingAlertSummary,
+        update_phase: &UpdatePhase,
+        available_update: Option<&AppUpdateInfo>,
+        update_status_text: Option<&str>,
+        update_notes_visible: bool,
+        is_update_dismissed: bool,
     ) -> AnyElement {
         let st_autostart = self.state.clone();
         let st_currency = self.state.clone();
@@ -1311,6 +1333,12 @@ impl SettingsWindowView {
         let st_billing = self.state.clone();
         let st_test = self.state.clone();
         let st_read_all = self.state.clone();
+        let st_upd_check = self.state.clone();
+        let st_upd_install = self.state.clone();
+        let st_upd_notes = self.state.clone();
+        let st_upd_dismiss = self.state.clone();
+        let st_upd_open = self.state.clone();
+        let st_upd_auto = self.state.clone();
 
         let billing_label = if prefs.billing_day == 0 {
             "滚动近 30 天".to_string()
@@ -1543,7 +1571,225 @@ impl SettingsWindowView {
                             .into_any_element(),
                     )),
             )
+            .child(self.render_update_card(
+                prefs,
+                update_phase,
+                available_update,
+                update_status_text,
+                update_notes_visible,
+                is_update_dismissed,
+                st_upd_check,
+                st_upd_install,
+                st_upd_notes,
+                st_upd_dismiss,
+                st_upd_open,
+                st_upd_auto,
+            ))
             .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_update_card(
+        &self,
+        prefs: &AppPreferences,
+        phase: &UpdatePhase,
+        available: Option<&AppUpdateInfo>,
+        status_text: Option<&str>,
+        notes_visible: bool,
+        is_dismissed: bool,
+        st_check: Entity<AppState>,
+        st_install: Entity<AppState>,
+        st_notes: Entity<AppState>,
+        st_dismiss: Entity<AppState>,
+        st_open: Entity<AppState>,
+        st_auto: Entity<AppState>,
+    ) -> AnyElement {
+        let busy = phase.is_busy();
+        let download_frac = phase.download_fraction();
+        let subtitle = status_text.map(ToString::to_string).unwrap_or_else(|| {
+            format!("当前版本 v{CURRENT_APP_VERSION} · 支持 SHA-256 严格校验与原地升级重启")
+        });
+
+        let controls: AnyElement = if let Some(info) = available {
+            if download_frac.is_some() {
+                div()
+                    .text_size(px(11.0))
+                    .text_color(Palette::accent())
+                    .child(format!("正在更新到 v{}…", info.version))
+                    .into_any_element()
+            } else {
+                let can_auto_install =
+                    info.install_kind.supports_in_place_install() && info.download_url.is_some();
+                let install_label = if busy {
+                    "更新中…".to_string()
+                } else if can_auto_install {
+                    format!("立即更新到 v{}", info.version)
+                } else {
+                    format!("前往下载 v{}", info.version)
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(action_pill(
+                        "btn-upd-notes".into(),
+                        if notes_visible {
+                            "收起说明".into()
+                        } else {
+                            "更新说明".into()
+                        },
+                        notes_visible,
+                        move |cx| {
+                            st_notes.update(cx, |s, cx| s.toggle_update_notes(cx));
+                        },
+                    ))
+                    .when(!is_dismissed && !busy, |el| {
+                        el.child(action_pill(
+                            "btn-upd-skip".into(),
+                            "忽略此版本".into(),
+                            false,
+                            move |cx| {
+                                st_dismiss.update(cx, |s, cx| s.dismiss_available_update(cx));
+                            },
+                        ))
+                    })
+                    .child(action_pill(
+                        "btn-upd-install".into(),
+                        install_label,
+                        true,
+                        move |cx| {
+                            install_available_update(&st_install, cx);
+                        },
+                    ))
+                    .into_any_element()
+            }
+        } else {
+            let check_label = if matches!(phase, UpdatePhase::Checking) {
+                "检查中…".to_string()
+            } else {
+                "检查更新".to_string()
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(action_pill(
+                    "btn-upd-browser".into(),
+                    "发布页".into(),
+                    false,
+                    move |cx| {
+                        st_open.read(cx).open_update_release_page();
+                    },
+                ))
+                .child(action_pill(
+                    "btn-upd-check".into(),
+                    check_label,
+                    false,
+                    move |cx| {
+                        check_for_updates(&st_check, true, cx);
+                    },
+                ))
+                .into_any_element()
+        };
+
+        let mut card = section_card("软件更新").child(setting_row(
+            format!("当前版本 v{CURRENT_APP_VERSION}"),
+            subtitle,
+            controls,
+        ));
+
+        if let Some(frac) = download_frac {
+            let pct = (frac * 100.0).round() as i32;
+            let bar_w = (430.0 * frac.clamp(0.0, 1.0)).max(4.0);
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(5.0))
+                            .rounded_full()
+                            .bg(Palette::track())
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .w(px(bar_w))
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(Palette::accent()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(36.0))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(Palette::accent())
+                            .child(format!("{pct}%")),
+                    ),
+            );
+        }
+
+        if notes_visible {
+            if let Some(info) = available {
+                let st_open_notes = self.state.clone();
+                let bullets = extract_localized_release_notes(&info.release_notes, true);
+                let mut notes_box = div()
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(Palette::sub_surface())
+                    .border_1()
+                    .border_color(Palette::card_border())
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Palette::text())
+                                    .child(format!("版本 v{} 更新说明", info.version)),
+                            )
+                            .child(action_pill(
+                                "btn-upd-open-notes".into(),
+                                "在浏览器中打开 ↗".into(),
+                                false,
+                                move |cx| {
+                                    st_open_notes.read(cx).open_update_release_page();
+                                },
+                            )),
+                    );
+                for line in bullets {
+                    notes_box = notes_box.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(Palette::secondary())
+                            .child(format!("• {line}")),
+                    );
+                }
+                card = card.child(notes_box);
+            }
+        }
+
+        card.child(setting_row(
+            "自动检查新版本",
+            "每 4 小时自动检查 GitHub Releases 并推送桌面提醒（下载前强制校验 SHA-256）",
+            toggle_button("set-auto-update", prefs.auto_check_updates, move |cx| {
+                st_auto.update(cx, |s, cx| {
+                    s.prefs.auto_check_updates = !s.prefs.auto_check_updates;
+                    s.persist_preferences();
+                    cx.notify();
+                });
+            }),
+        ))
+        .into_any_element()
     }
 }
 

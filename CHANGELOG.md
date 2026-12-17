@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-17
+
+### Added
+
+- **Cross-Platform In-App Online Self-Updater (Windows / macOS / Linux)**
+  - Added fail-closed GitHub Releases update checker & installer across all three platforms in the Rust + GPUI desktop client (matching Swift 6 app parity): strict HTTPS host allowlist (`github.com` / `*.githubusercontent.com` across all redirect hops), mandatory `SHA256SUMS.txt` verification, system proxy auto-detection (env vars + Windows Registry Internet Settings + macOS `scutil --proxy`), real-time download progress bar, collapsible localized release notes, skip-version option, 4-hour background auto-check, native update notification, and panel footer update badge.
+  - Supports atomic in-place upgrade & relaunch for Windows Portable ZIP / per-user NSIS / per-user MSI, macOS `.app` bundle (with symlink rejection, `CFBundleIdentifier` check & strict `codesign --verify --deep --strict`), Linux AppImage (`$APPIMAGE` single-file atomic swap), and user-writable Linux tarballs, while cleanly guiding read-only system `.deb`/`.rpm` installs.
+  - Added `--check-update` headless CLI subcommand for scripted update verification.
+- **Full Distribution Formats & Package Manager Channels**
+  - Added native **Windows ARM64** (`win-arm64.msi`, `-setup.exe`, `-portable.zip`) and **Linux ARM64** (`linux-aarch64`) builds to the Release CI matrix.
+  - Added **Linux `.deb`**, **Linux `.rpm`** (Fedora / RHEL / openSUSE), and universal **Linux `.AppImage`** builds for both `x86_64` and `aarch64`.
+  - Added repository-hosted **macOS Homebrew Tap** (`Casks/antigravity-usage-monitor.rb` & `Casks/antigravity-usage-monitor-rust.rb`), **Windows Scoop Bucket** (`bucket/antigravity-usage-monitor.json`), **Windows Winget v1.6** multi-file manifests (`packaging/winget/`), **Arch Linux AUR** (`packaging/aur/PKGBUILD` & `.SRCINFO`), and automated manifest generator (`Scripts/update-package-manifests.sh`).
+
+### Fixed
+
+- **Swift macOS `UpdateChecker` Fork Alignment**
+  - Updated Swift `UpdateChecker` default release endpoint to `gnmsss/antigravity-usage-monitor` and explicitly excluded `*-Rust-*` macOS archives so the Swift client always upgrades to the matching Swift macOS build.
+
 ## [0.7.0] - 2026-12-17
 
 ### Added

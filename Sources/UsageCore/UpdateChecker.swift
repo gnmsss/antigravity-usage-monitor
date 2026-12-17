@@ -129,7 +129,7 @@ public struct UpdateChecker: Sendable {
     public let latestReleaseAPIURL: URL
 
     public init(
-        latestReleaseAPIURL: URL = URL(string: "https://api.github.com/repos/cassianpan/antigravity-usage-monitor/releases/latest")!
+        latestReleaseAPIURL: URL = URL(string: "https://api.github.com/repos/gnmsss/antigravity-usage-monitor/releases/latest")!
     ) {
         self.latestReleaseAPIURL = latestReleaseAPIURL
     }
@@ -177,8 +177,14 @@ public struct UpdateChecker: Sendable {
         }
 
         let assets = release.assets ?? []
-        let zipAsset = assets.first(where: { $0.name.lowercased().hasSuffix(".zip") && $0.name.lowercased().contains("macos") })
-            ?? assets.first(where: { $0.name.lowercased().hasSuffix(".zip") && !$0.name.lowercased().contains("plugin") })
+        let zipAsset = assets.first(where: {
+            let lower = $0.name.lowercased()
+            return lower.hasSuffix(".zip") && lower.contains("macos") && !lower.contains("rust")
+        })
+            ?? assets.first(where: {
+                let lower = $0.name.lowercased()
+                return lower.hasSuffix(".zip") && !lower.contains("plugin") && !lower.contains("rust")
+            })
         let checksumAsset = assets.first(where: { $0.name == "SHA256SUMS.txt" })
             ?? zipAsset.flatMap { z in assets.first(where: { $0.name == z.name + ".sha256" }) }
 

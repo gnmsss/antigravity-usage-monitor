@@ -1,0 +1,40 @@
+{
+    "version": "0.7.0",
+    "description": "Native Rust + GPUI desktop monitor for Antigravity official quota and local token usage (taskbar dock, floating capsule/ball, analytics dashboard).",
+    "homepage": "https://github.com/gnmsss/antigravity-usage-monitor",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.0/AntigravityUsageMonitor-v0.7.0-win64-portable.zip",
+            "hash": "18b83eef32e1aa4ddc0b8695275d0b5da13e958bf3ea5afc0ea3040b5c2cd96f"
+        },
+        "arm64": {
+            "url": "https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.0/AntigravityUsageMonitor-v0.7.0-win-arm64-portable.zip",
+            "hash": "044612e278431afaad4857a766c04d0fbb8e6535688baf5d813bdc7424ede7b8"
+        }
+    },
+    "bin": "antigravity-usage-monitor.exe",
+    "shortcuts": [
+        [
+            "antigravity-usage-monitor.exe",
+            "Antigravity Usage Monitor"
+        ]
+    ],
+    "pre_uninstall": [
+        "Stop-Process -Name 'antigravity-usage-monitor' -Force -ErrorAction SilentlyContinue"
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v$version/AntigravityUsageMonitor-v$version-win64-portable.zip"
+            },
+            "arm64": {
+                "url": "https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v$version/AntigravityUsageMonitor-v$version-win-arm64-portable.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt"
+        }
+    }
+}

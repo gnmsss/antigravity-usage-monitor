@@ -25,8 +25,8 @@ use usage_core::{
 use crate::screenshot_mode::{ScreenshotConfig, run_screenshot_session};
 
 use crate::state::{
-    AppState, handle_platform_event, open_dashboard_window, open_floating_window,
-    open_panel_window, open_settings_window,
+    AppState, check_for_updates, handle_platform_event, open_dashboard_window,
+    open_floating_window, open_panel_window, open_settings_window,
 };
 use crate::ui::settings::SettingsTab;
 use crate::worker::{EngineWorker, WorkerMessage};
@@ -175,6 +175,28 @@ fn main() {
         };
         let payload = platform::build_bar_json(&snapshot, &prefs);
         println!("{payload}");
+        return;
+    }
+
+    // 4b. CLI online update check (`--check-update`): zero GUI init, verifies GitHub latest release.
+    if args.iter().any(|a| a == "--check-update") {
+        match platform::updater::check_latest_release() {
+            usage_core::UpdateCheckResult::UpToDate { current } => {
+                println!("UP_TO_DATE: v{current}");
+            }
+            usage_core::UpdateCheckResult::UpdateAvailable(info) => {
+                println!(
+                    "UPDATE_AVAILABLE: v{} ({})",
+                    info.version,
+                    info.asset_name.as_deref().unwrap_or("manual")
+                );
+                println!("RELEASE_URL: {}", info.release_url);
+            }
+            usage_core::UpdateCheckResult::Failed(err) => {
+                eprintln!("UPDATE_CHECK_FAILED: {err}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
 
@@ -385,6 +407,27 @@ fn main() {
                         state_for_smoke.read(cx).shutdown_background_services();
                         cx.quit();
                     });
+                })
+                .detach();
+            } else if !demo_mode {
+                // Background auto-update check: 3s after startup, then every 4 hours (matching Swift).
+                let state_for_update = state_entity.clone();
+                cx.spawn(async move |cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(3))
+                        .await;
+                    loop {
+                        let should_check = cx
+                            .update(|cx| state_for_update.read(cx).prefs.auto_check_updates);
+                        if should_check {
+                            let _ = cx.update(|cx| {
+                                check_for_updates(&state_for_update, false, cx);
+                            });
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_secs(4 * 3600))
+                            .await;
+                    }
                 })
                 .detach();
             }

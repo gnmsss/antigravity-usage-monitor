@@ -113,25 +113,37 @@ Download prebuilt installers and archives for **Windows, Linux, macOS, and the A
 
 ### 1. Windows 11 / 10 (x64 & ARM64 · Rust + GPUI Native Client)
 
+- **Scoop (One-command install, x64 & ARM64):**
+  ```powershell
+  scoop bucket add aum https://github.com/gnmsss/antigravity-usage-monitor
+  scoop install aum/antigravity-usage-monitor
+  ```
 - **Windows MSI Installer (Recommended, per-user, no admin required):** Download `AntigravityUsageMonitor-v<version>-win64.msi` (or `win-arm64.msi` for Windows ARM64) and run it — standard Windows Installer supporting `msiexec /i` silent deployment and clean upgrades.
 - **NSIS Per-User Installer (no admin required):** Download `AntigravityUsageMonitor-v<version>-win64-setup.exe` (or `win-arm64-setup.exe`) — includes optional launch-at-login and automatic reversible restoration of your `agy` CLI `statusLine` bridge on uninstall.
 - **Portable Archive:** Download `AntigravityUsageMonitor-v<version>-win64-portable.zip` (or `win-arm64-portable.zip`), extract, and launch `antigravity-usage-monitor.exe`.
-- Includes a DLL-injection-free taskbar dual-row dock, system tray, and desktop floating capsule/ball (which can be toggled Show/Hide anytime from Settings, the panel header pill, or context menu).
+- **Winget Manifests:** Ready-to-use Winget v1.6 manifests (x64 & ARM64 MSI) live in [`packaging/winget/`](packaging/winget/) (`winget install --manifest packaging/winget`).
+- Includes a DLL-injection-free taskbar dual-row dock, system tray, desktop floating capsule/ball (toggleable Show/Hide anytime), and **in-app SHA-256 verified online self-update** (**Settings › General › Software Update**).
 
 ### 2. Linux (x86_64 & ARM64 · Rust + GPUI Native Client)
 
 - **Debian / Ubuntu Package (`.deb`):** Download `AntigravityUsageMonitor-v<version>-linux-x86_64.deb` (or `linux-aarch64.deb`) and install via `sudo apt install ./AntigravityUsageMonitor-*.deb`.
+- **Fedora / RHEL / openSUSE Package (`.rpm`):** Download `AntigravityUsageMonitor-v<version>-linux-x86_64.rpm` (or `linux-aarch64.rpm`) and install via `sudo dnf install ./AntigravityUsageMonitor-*.rpm`.
+- **Universal AppImage (`.AppImage`):** Download `AntigravityUsageMonitor-v<version>-linux-x86_64.AppImage` (or `linux-aarch64.AppImage`), `chmod +x`, and run — supports **atomic in-app self-update**.
+- **Arch Linux (AUR):** Use [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) (`makepkg -si`).
 - **Tarball Archive (`.tar.gz`):** Download `AntigravityUsageMonitor-v<version>-linux-x86_64.tar.gz` (or `linux-aarch64.tar.gz`), extract, and run `./antigravity-usage-monitor`.
 - Includes `.desktop` entry, D-Bus `StatusNotifierItem` (`X-Ayatana-Label`), Waybar config template, KDE Plasma 6 Plasmoid, and `--bar-json` CLI mode.
 
 ### 3. macOS 15+ (Dual Native Options)
 
-- **Rust + GPUI Menu Bar App (Apple Silicon & Intel):** Download `AntigravityUsageMonitor-Rust-v<version>-macOS-arm64.dmg` (or `macOS-x64.dmg` for Intel) from [GitHub Releases](https://github.com/gnmsss/antigravity-usage-monitor/releases/latest).
-- **Upstream Native Swift 6 Menu Bar App (Apple Silicon):** Download `AntigravityUsageMonitor-<version>-macOS-arm64.dmg` (or `.zip`), or install upstream directly via Homebrew Cask:
+- **Homebrew Cask (Recommended — directly backed by this repository):**
   ```bash
-  brew tap cassianpan/antigravity-usage-monitor https://github.com/cassianpan/antigravity-usage-monitor
+  brew tap gnmsss/antigravity-usage-monitor https://github.com/gnmsss/antigravity-usage-monitor
+  # Rust + GPUI (Apple Silicon & Intel):
+  brew install --cask antigravity-usage-monitor-rust
+  # Or original Swift 6 (Apple Silicon):
   brew install --cask antigravity-usage-monitor
   ```
+- **Direct Download:** Grab `AntigravityUsageMonitor-Rust-v<version>-macOS-arm64.dmg` / `macOS-x64.dmg` (Rust + GPUI) or `AntigravityUsageMonitor-<version>-macOS-arm64.dmg` (Swift 6) from [GitHub Releases](https://github.com/gnmsss/antigravity-usage-monitor/releases/latest). Both macOS clients support **SHA-256 + `codesign` verified in-app online upgrades**.
 
 #### macOS Code Signing & First-Launch Gatekeeper Note
 

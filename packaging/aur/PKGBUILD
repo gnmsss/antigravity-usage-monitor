@@ -1,0 +1,31 @@
+# Maintainer: Antigravity Usage Monitor <noreply@users.noreply.github.com>
+pkgname=antigravity-usage-monitor-bin
+pkgver=0.7.0
+pkgrel=1
+pkgdesc="Native Rust + GPUI desktop monitor for Antigravity official quota and local token usage"
+arch=('x86_64' 'aarch64')
+url="https://github.com/gnmsss/antigravity-usage-monitor"
+license=('MIT')
+depends=('fontconfig' 'freetype2' 'libxkbcommon' 'alsa-lib' 'vulkan-icd-loader' 'openssl')
+optdepends=(
+  'mesa: Vulkan / Lavapipe GPU rendering support'
+  'waybar: Top-bar JSON integration via --bar-json'
+)
+provides=('antigravity-usage-monitor')
+conflicts=('antigravity-usage-monitor')
+source_x86_64=("https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.0/AntigravityUsageMonitor-v${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.0/AntigravityUsageMonitor-v${pkgver}-linux-aarch64.tar.gz")
+sha256sums_x86_64=('2e64188597964979af3e26b7e5eead19f35bb8361d58f9c1b2ed857a1eaa1193')
+sha256sums_aarch64=('335ecd2816e1cd818ec2f291ce6c371411aaf1eecfa1b0786346a6c56fad83c2')
+
+package() {
+  local stage="${srcdir}/AntigravityUsageMonitor-v${pkgver}-linux-${CARCH}"
+  install -Dm755 "${stage}/antigravity-usage-monitor" "${pkgdir}/usr/bin/antigravity-usage-monitor"
+  install -Dm644 "${stage}/antigravity-usage-monitor.desktop" "${pkgdir}/usr/share/applications/antigravity-usage-monitor.desktop"
+  install -Dm644 "${stage}/antigravity-usage-monitor.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/antigravity-usage-monitor.svg"
+  install -Dm644 "${stage}/waybar-example.jsonc" "${pkgdir}/usr/share/antigravity-usage-monitor/waybar-example.jsonc"
+  cp -R "${stage}/kde-plasmoid" "${pkgdir}/usr/share/antigravity-usage-monitor/kde-plasmoid"
+  if [ -f "${stage}/LICENSE" ]; then
+    install -Dm644 "${stage}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}

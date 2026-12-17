@@ -18,6 +18,7 @@ pub mod session_details;
 pub mod telemetry;
 pub mod topology;
 pub mod transcript;
+pub mod updater;
 
 pub use aggregator::{
     AggregationInput, AggregationResult, CollaborationModeSummary, DailyTrendPoint,
@@ -98,4 +99,11 @@ pub use topology::{
 pub use transcript::{
     TranscriptIndex, TranscriptScanResult, TranscriptSourceConfig, TurnSwitchSignal,
     parse_iso8601_ms, parse_transcript_line,
+};
+pub use updater::{
+    AppUpdateInfo, CURRENT_APP_VERSION, DEFAULT_LATEST_RELEASE_API_URL, DEFAULT_RELEASES_PAGE_URL,
+    UpdateCheckResult, UpdateInstallKind, UpdatePhase, UpdateTarget, decode_github_release,
+    extract_localized_release_notes, is_newer_version, is_trusted_api_url, is_trusted_redirect_url,
+    is_trusted_release_url, is_valid_sha256_hex, normalize_version, parse_sha256, sha256_hex,
+    verify_sha256, version_components,
 };

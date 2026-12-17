@@ -1,0 +1,24 @@
+pkgbase = antigravity-usage-monitor-bin
+	pkgdesc = Native Rust + GPUI desktop monitor for Antigravity official quota and local token usage
+	pkgver = 0.7.0
+	pkgrel = 1
+	url = https://github.com/gnmsss/antigravity-usage-monitor
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	depends = fontconfig
+	depends = freetype2
+	depends = libxkbcommon
+	depends = alsa-lib
+	depends = vulkan-icd-loader
+	depends = openssl
+	optdepends = mesa: Vulkan / Lavapipe GPU rendering support
+	optdepends = waybar: Top-bar JSON integration via --bar-json
+	provides = antigravity-usage-monitor
+	conflicts = antigravity-usage-monitor
+	source_x86_64 = https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.0/AntigravityUsageMonitor-v0.7.0-linux-x86_64.tar.gz
+	sha256sums_x86_64 = 2e64188597964979af3e26b7e5eead19f35bb8361d58f9c1b2ed857a1eaa1193
+	source_aarch64 = https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.0/AntigravityUsageMonitor-v0.7.0-linux-aarch64.tar.gz
+	sha256sums_aarch64 = 335ecd2816e1cd818ec2f291ce6c371411aaf1eecfa1b0786346a6c56fad83c2
+
+pkgname = antigravity-usage-monitor-bin

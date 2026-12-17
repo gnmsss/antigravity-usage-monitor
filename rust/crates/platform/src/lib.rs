@@ -8,6 +8,7 @@ use usage_core::{
 pub mod bar_json;
 pub mod geometry;
 pub mod screenshot;
+pub mod updater;
 
 #[cfg(unix)]
 pub mod unix_common;

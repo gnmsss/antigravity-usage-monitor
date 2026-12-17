@@ -8,9 +8,11 @@ license.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 log.workspace = true
+native-tls.workspace = true
 png.workspace = true
 raw-window-handle.workspace = true
 serde_json.workspace = true
+ureq.workspace = true
 usage-core = { path = "../usage-core" }
 
 [target.'cfg(target_os = "windows")'.dependencies]

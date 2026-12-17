@@ -239,6 +239,12 @@ pub struct AppPreferences {
     /// Background local refresh interval in seconds (`10..=300`, default `15`).
     #[serde(default = "default_refresh_interval")]
     pub refresh_interval_seconds: u32,
+    /// Automatically check GitHub Releases for new versions every 4 hours.
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// Version explicitly skipped by the user (a newer release will notify again).
+    #[serde(default)]
+    pub dismissed_update_version: String,
 }
 
 impl Default for AppPreferences {
@@ -274,6 +280,8 @@ impl Default for AppPreferences {
             speed_density: SectionDensity::Detailed,
             spend_density: SectionDensity::Detailed,
             refresh_interval_seconds: 15,
+            auto_check_updates: true,
+            dismissed_update_version: String::new(),
         }
     }
 }

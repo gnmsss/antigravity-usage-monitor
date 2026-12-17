@@ -113,25 +113,37 @@ Windows 11/10 免 DLL 注入 Direct2D 任务栏双行嵌入条 + 可随时显隐
 
 ### 1. Windows 11 / 10（x64 & ARM64 · Rust + GPUI 原生客户端）
 
+- **Scoop 一键安装（支持 x64 & ARM64）**：
+  ```powershell
+  scoop bucket add aum https://github.com/gnmsss/antigravity-usage-monitor
+  scoop install aum/antigravity-usage-monitor
+  ```
 - **MSI 安装包（推荐，免管理员权限）**：下载 `AntigravityUsageMonitor-v<version>-win64.msi`（ARM64 设备下载 `win-arm64.msi`）直接安装，标准 Windows Installer，支持 `msiexec` 静默部署与平滑覆盖升级。
 - **NSIS 安装包（免管理员权限）**：下载 `AntigravityUsageMonitor-v<version>-win64-setup.exe`（或 `win-arm64-setup.exe`），支持可选开机自启，卸载时自动可逆还原 `agy` CLI 的 `statusLine` 桥接配置。
 - **便携版 ZIP**：下载 `AntigravityUsageMonitor-v<version>-win64-portable.zip`（或 `win-arm64-portable.zip`）解压后双击 `antigravity-usage-monitor.exe` 即可运行。
-- 提供任务栏双行嵌入条、系统托盘与桌面悬浮胶囊/悬浮球（可在设置中心、主面板顶栏或右键菜单中随时切换显示/隐藏）。
+- **Winget 清单**：仓库 [`packaging/winget/`](packaging/winget/) 提供标准 v1.6 清单（x64 & ARM64 MSI），支持 `winget install --manifest packaging/winget`。
+- 提供任务栏双行嵌入条、系统托盘、可随时显隐的桌面悬浮胶囊/悬浮球，以及**应用内 SHA-256 严格校验在线自动升级**（**设置中心 › 通用与告警 › 软件更新**）。
 
 ### 2. Linux（x86_64 & ARM64 · Rust + GPUI 原生客户端）
 
 - **Debian / Ubuntu 安装包（`.deb`）**：下载 `AntigravityUsageMonitor-v<version>-linux-x86_64.deb`（ARM64 设备下载 `linux-aarch64.deb`），执行 `sudo apt install ./AntigravityUsageMonitor-*.deb` 一键安装。
+- **Fedora / RHEL / openSUSE 安装包（`.rpm`）**：下载 `AntigravityUsageMonitor-v<version>-linux-x86_64.rpm`（或 `linux-aarch64.rpm`），执行 `sudo dnf install ./AntigravityUsageMonitor-*.rpm` 一键安装。
+- **通用单文件 AppImage（`.AppImage`）**：下载 `AntigravityUsageMonitor-v<version>-linux-x86_64.AppImage`（或 `linux-aarch64.AppImage`），赋予执行权限后直接运行，支持**应用内原子自更新**。
+- **Arch Linux（AUR）**：使用仓库 [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) 执行 `makepkg -si`。
 - **通用便携归档包（`.tar.gz`）**：下载 `AntigravityUsageMonitor-v<version>-linux-x86_64.tar.gz`（或 `linux-aarch64.tar.gz`）解压后运行 `./antigravity-usage-monitor`。
 - 内置 `.desktop` 桌面入口、D-Bus `StatusNotifierItem`（`X-Ayatana-Label` 顶栏实时文字）、Waybar 配置模板与 KDE Plasma 6 Plasmoid，支持 `--bar-json` 接入任意状态栏。
 
 ### 3. macOS 15+（双原生客户端任选）
 
-- **Rust + GPUI 菜单栏客户端（Apple Silicon & Intel）**：前往 [GitHub Releases](https://github.com/gnmsss/antigravity-usage-monitor/releases/latest) 下载 `AntigravityUsageMonitor-Rust-v<version>-macOS-arm64.dmg`（Intel Mac 下载 `macOS-x64.dmg`）。
-- **上游原版 Swift 6 菜单栏客户端（Apple Silicon）**：下载 `AntigravityUsageMonitor-<version>-macOS-arm64.dmg`（或 `.zip`），也可直接通过原仓 Homebrew Cask 安装：
+- **Homebrew Cask（推荐，直接指向本仓库）**：
   ```bash
-  brew tap cassianpan/antigravity-usage-monitor https://github.com/cassianpan/antigravity-usage-monitor
+  brew tap gnmsss/antigravity-usage-monitor https://github.com/gnmsss/antigravity-usage-monitor
+  # Rust + GPUI 版（Apple Silicon & Intel）：
+  brew install --cask antigravity-usage-monitor-rust
+  # 或原版 Swift 6（Apple Silicon）：
   brew install --cask antigravity-usage-monitor
   ```
+- **直接下载 DMG / ZIP**：前往 [GitHub Releases](https://github.com/gnmsss/antigravity-usage-monitor/releases/latest) 下载 `AntigravityUsageMonitor-Rust-v<version>-macOS-arm64.dmg` / `macOS-x64.dmg`（Rust 版）或 `AntigravityUsageMonitor-<version>-macOS-arm64.dmg`（Swift 原版）；双端均支持**应用内 SHA-256 + `codesign` 校验在线升级**。
 
 #### macOS 自签说明与首次打开放行
 

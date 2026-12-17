@@ -9,8 +9,9 @@ use gpui::{
 };
 use platform::{NativeHostState, PanelAnchor, PlatformEvent, PlatformHost};
 use usage_core::{
-    AppPreferences, BridgeStatus, ExternalSourceRecord, FloatingWidgetMode, LiveProcessInfo,
-    MonitorSnapshot, NotificationSeverity, SessionDetailsBuildResult, SpendPeriod,
+    AppPreferences, AppUpdateInfo, BridgeStatus, DEFAULT_RELEASES_PAGE_URL, ExternalSourceRecord,
+    FloatingWidgetMode, LiveProcessInfo, MonitorSnapshot, NotificationSeverity,
+    SessionDetailsBuildResult, SpendPeriod, UpdateCheckResult, UpdatePhase,
 };
 
 use crate::ui::dashboard::{DASHBOARD_HEIGHT_DIP, DASHBOARD_WIDTH_DIP, DashboardWindowView};
@@ -52,6 +53,11 @@ pub struct AppState {
     pub floating_opening: bool,
     pub settings_opening: bool,
     pub screenshot_mode: bool,
+    pub update_phase: UpdatePhase,
+    pub available_update: Option<AppUpdateInfo>,
+    pub update_status_text: Option<String>,
+    pub update_notes_visible: bool,
+    pub last_notified_update_version: Option<String>,
 }
 
 impl AppState {
@@ -93,6 +99,11 @@ impl AppState {
             floating_opening: false,
             settings_opening: false,
             screenshot_mode: false,
+            update_phase: UpdatePhase::Idle,
+            available_update: None,
+            update_status_text: None,
+            update_notes_visible: false,
+            last_notified_update_version: None,
         }
     }
 
@@ -389,6 +400,50 @@ impl AppState {
             self.dashboard_window = None;
             cx.notify();
         }
+    }
+
+    pub fn is_update_dismissed(&self) -> bool {
+        let Some(ref info) = self.available_update else {
+            return false;
+        };
+        !self.prefs.dismissed_update_version.is_empty()
+            && self.prefs.dismissed_update_version == info.version
+    }
+
+    pub fn visible_available_update(&self) -> Option<&AppUpdateInfo> {
+        if self.is_update_dismissed() {
+            None
+        } else {
+            self.available_update.as_ref()
+        }
+    }
+
+    pub fn shows_settings_update_badge(&self) -> bool {
+        self.visible_available_update().is_some()
+    }
+
+    pub fn toggle_update_notes(&mut self, cx: &mut Context<Self>) {
+        self.update_notes_visible = !self.update_notes_visible;
+        cx.notify();
+    }
+
+    pub fn dismiss_available_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref info) = self.available_update {
+            let ver = info.version.clone();
+            self.prefs.dismissed_update_version = ver.clone();
+            self.update_status_text = Some(format!("已忽略 v{ver}，仍可随时更新"));
+            self.persist_preferences();
+            cx.notify();
+        }
+    }
+
+    pub fn open_update_release_page(&self) {
+        let url = self
+            .available_update
+            .as_ref()
+            .map(|u| u.release_url.as_str())
+            .unwrap_or(DEFAULT_RELEASES_PAGE_URL);
+        let _ = platform::updater::open_url_in_browser(url);
     }
 }
 
@@ -1000,6 +1055,208 @@ pub fn open_floating_window(state_entity: &Entity<AppState>, cx: &mut App) {
                 });
             }
         });
+    })
+    .detach();
+}
+
+enum UpdateInstallStreamEvent {
+    Progress(f32),
+    Installing,
+    ReadyToQuit,
+    Failed(String),
+}
+
+pub fn check_for_updates(state_entity: &Entity<AppState>, manual: bool, cx: &mut App) {
+    let can_start = state_entity.update(cx, |s, cx| {
+        if s.update_phase.is_busy() {
+            return false;
+        }
+        if manual || matches!(s.update_phase, UpdatePhase::Idle) {
+            s.update_phase = UpdatePhase::Checking;
+        }
+        if manual {
+            s.update_status_text = Some("正在检查 GitHub 最新版本…".to_string());
+        }
+        cx.notify();
+        true
+    });
+    if !can_start {
+        return;
+    }
+
+    let state_for_done = state_entity.clone();
+    let (tx, rx) = async_channel::bounded::<UpdateCheckResult>(1);
+    let _ = std::thread::Builder::new()
+        .name("aum-update-check".to_string())
+        .spawn(move || {
+            let res = platform::updater::check_latest_release();
+            let _ = tx.send_blocking(res);
+        });
+
+    cx.spawn(async move |cx| {
+        let Ok(result) = rx.recv().await else {
+            return;
+        };
+        let _ = cx.update(|cx| {
+            state_for_done.update(cx, |s, cx| {
+                match result {
+                    UpdateCheckResult::UpdateAvailable(info) => {
+                        let ver = info.version.clone();
+                        if manual && !s.prefs.dismissed_update_version.is_empty() {
+                            s.prefs.dismissed_update_version.clear();
+                            s.persist_preferences();
+                        }
+                        s.available_update = Some(info.clone());
+                        s.update_phase = UpdatePhase::Available(info);
+                        let dismissed = s.is_update_dismissed();
+                        s.update_status_text = Some(if dismissed {
+                            format!("已忽略 v{ver}，仍可随时更新")
+                        } else {
+                            format!("发现新版本 v{ver}")
+                        });
+                        if !dismissed
+                            && s.last_notified_update_version.as_deref() != Some(ver.as_str())
+                        {
+                            s.last_notified_update_version = Some(ver.clone());
+                            s.host.show_notification(
+                                "发现新版本可用".to_string(),
+                                format!(
+                                    "Antigravity Usage Monitor v{ver} 已发布，可在设置中心一键更新。"
+                                ),
+                                NotificationSeverity::Info,
+                            );
+                        }
+                    }
+                    UpdateCheckResult::UpToDate { current } => {
+                        s.available_update = None;
+                        s.update_phase = UpdatePhase::UpToDate {
+                            current: current.clone(),
+                        };
+                        if manual {
+                            s.update_status_text = Some(format!("已是最新版本 (v{current})"));
+                        }
+                    }
+                    UpdateCheckResult::Failed(reason) => {
+                        if manual {
+                            s.update_phase = UpdatePhase::Failed(reason.clone());
+                            s.update_status_text = Some(format!("检查失败：{reason}"));
+                        } else if s.available_update.is_none() {
+                            s.update_phase = UpdatePhase::Idle;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+    })
+    .detach();
+}
+
+pub fn install_available_update(state_entity: &Entity<AppState>, cx: &mut App) {
+    let maybe_info = state_entity.update(cx, |s, cx| {
+        if s.update_phase.is_busy() {
+            return None;
+        }
+        let info = s.available_update.clone()?;
+        if !info.install_kind.supports_in_place_install() || info.download_url.is_none() {
+            let msg = match &info.install_kind {
+                usage_core::UpdateInstallKind::ExternalManaged { hint_zh, .. } => hint_zh.clone(),
+                _ => "当前构建不支持原地自动安装，已在浏览器打开发布页面".to_string(),
+            };
+            s.update_phase = UpdatePhase::Failed(msg.clone());
+            s.update_status_text = Some(msg);
+            s.open_update_release_page();
+            cx.notify();
+            return None;
+        }
+        let ver = info.version.clone();
+        s.update_phase = UpdatePhase::Downloading {
+            version: ver.clone(),
+            progress: 0.0,
+        };
+        s.update_status_text = Some(format!("正在下载 v{ver}…"));
+        cx.notify();
+        Some(info)
+    });
+
+    let Some(info) = maybe_info else {
+        return;
+    };
+
+    let version = info.version.clone();
+    let (tx, rx) = async_channel::unbounded::<UpdateInstallStreamEvent>();
+    let _ = std::thread::Builder::new()
+        .name("aum-update-install".to_string())
+        .spawn(move || {
+            let tx_prog = tx.clone();
+            let tx_inst = tx.clone();
+            let result = platform::updater::download_verify_and_launch_update(
+                &info,
+                move |frac| {
+                    let _ = tx_prog.send_blocking(UpdateInstallStreamEvent::Progress(frac));
+                },
+                move || {
+                    let _ = tx_inst.send_blocking(UpdateInstallStreamEvent::Installing);
+                },
+            );
+            match result {
+                Ok(()) => {
+                    let _ = tx.send_blocking(UpdateInstallStreamEvent::ReadyToQuit);
+                }
+                Err(err) => {
+                    let _ = tx.send_blocking(UpdateInstallStreamEvent::Failed(err));
+                }
+            }
+        });
+
+    let state_for_stream = state_entity.clone();
+    cx.spawn(async move |cx| {
+        while let Ok(ev) = rx.recv().await {
+            let should_quit = cx
+                .update(|cx| match ev {
+                    UpdateInstallStreamEvent::Progress(frac) => {
+                        let clamped = frac.clamp(0.0, 1.0);
+                        let pct = (clamped * 100.0).round() as i32;
+                        state_for_stream.update(cx, |s, cx| {
+                            s.update_phase = UpdatePhase::Downloading {
+                                version: version.clone(),
+                                progress: clamped,
+                            };
+                            s.update_status_text =
+                                Some(format!("正在下载 v{version} ({pct}%)"));
+                            cx.notify();
+                        });
+                        false
+                    }
+                    UpdateInstallStreamEvent::Installing => {
+                        state_for_stream.update(cx, |s, cx| {
+                            s.update_phase = UpdatePhase::Installing {
+                                version: version.clone(),
+                            };
+                            s.update_status_text =
+                                Some(format!("SHA-256 校验通过，正在安装 v{version} 并重启…"));
+                            cx.notify();
+                        });
+                        false
+                    }
+                    UpdateInstallStreamEvent::ReadyToQuit => {
+                        state_for_stream.read(cx).shutdown_background_services();
+                        cx.quit();
+                        true
+                    }
+                    UpdateInstallStreamEvent::Failed(err) => {
+                        state_for_stream.update(cx, |s, cx| {
+                            s.update_phase = UpdatePhase::Failed(err.clone());
+                            s.update_status_text = Some(format!("更新失败：{err}"));
+                            cx.notify();
+                        });
+                        false
+                    }
+                });
+            if should_quit {
+                break;
+            }
+        }
     })
     .detach();
 }

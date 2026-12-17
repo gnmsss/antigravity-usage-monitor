@@ -249,7 +249,17 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             libxkbcommon-dev \
-            libxkbcommon-x11-dev
+            libxkbcommon-x11-dev \
+            rpm \
+            librsvg2-bin \
+            file
+
+      - name: Download appimagetool for Linux ${{ matrix.arch }}
+        run: |
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.arch }}.AppImage" \
+            -o /tmp/appimagetool
+          chmod +x /tmp/appimagetool
+          ls -lh /tmp/appimagetool
 
       - name: Setup Rust toolchain (1.100.1)
         uses: dtolnay/rust-toolchain@master
@@ -261,10 +271,13 @@ jobs:
         with:
           workspaces: "rust -> target"
 
-      - name: Build & package Linux .tar.gz and .deb
+      - name: Build & package Linux .tar.gz, .deb, .rpm, and .AppImage
         env:
           APP_VERSION: ${{ steps.version.outputs.version }}
           BUILD_DEB: "1"
+          BUILD_RPM: "1"
+          BUILD_APPIMAGE: "1"
+          APPIMAGETOOL: /tmp/appimagetool
         run: |
           chmod +x rust/packaging/linux/build-tarball.sh
           ./rust/packaging/linux/build-tarball.sh
@@ -276,6 +289,8 @@ jobs:
           path: |
             rust/dist/*.tar.gz
             rust/dist/*.deb
+            rust/dist/*.rpm
+            rust/dist/*.AppImage
 
   publish-release:
     name: Publish Multi-Platform GitHub Release
@@ -295,11 +310,18 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Compute unified SHA256SUMS.txt
+      - name: Compute unified SHA256SUMS.txt & package manager manifests
         shell: bash
+        env:
+          VERSION: ${{ needs.build-swift-macos.outputs.version }}
         run: |
           shopt -s nullglob
-          (cd dist && sha256sum *.dmg *.zip *.exe *.msi *.tar.gz *.deb > SHA256SUMS.txt)
+          (cd dist && sha256sum *.dmg *.zip *.exe *.msi *.tar.gz *.deb *.rpm *.AppImage > SHA256SUMS.txt)
+          chmod +x Scripts/update-package-manifests.sh
+          MANIFEST_STAGE="$(mktemp -d)"
+          bash Scripts/update-package-manifests.sh "$VERSION" dist/SHA256SUMS.txt "$MANIFEST_STAGE"
+          (cd "$MANIFEST_STAGE" && zip -r "${GITHUB_WORKSPACE}/dist/AntigravityUsageMonitor-PackageManifests-v${VERSION}.zip" Casks bucket packaging)
+          (cd dist && sha256sum "AntigravityUsageMonitor-PackageManifests-v${VERSION}.zip" >> SHA256SUMS.txt)
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
@@ -317,7 +339,7 @@ jobs:
           if [[ "$TAG" == *-* ]]; then
             EXTRA_FLAGS+=(--prerelease)
           fi
-          ASSETS=(dist/*.dmg dist/*.zip dist/*.exe dist/*.msi dist/*.tar.gz dist/*.deb dist/SHA256SUMS.txt)
+          ASSETS=(dist/*.dmg dist/*.zip dist/*.exe dist/*.msi dist/*.tar.gz dist/*.deb dist/*.rpm dist/*.AppImage dist/SHA256SUMS.txt)
           NOTES_READY=0
           if bash Scripts/release-notes.sh "$VERSION" "$ZIP_SHA" > release-notes.md; then
             NOTES_READY=1
@@ -339,4 +361,22 @@ jobs:
               "${EXTRA_FLAGS[@]}" \
               --title "Antigravity Usage Monitor ${TAG}" \
               --generate-notes
+          fi
+
+      - name: Sync Homebrew, Scoop, Winget & AUR manifests to main
+        continue-on-error: true
+        shell: bash
+        env:
+          TAG: ${{ needs.build-swift-macos.outputs.tag }}
+          VERSION: ${{ needs.build-swift-macos.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          bash Scripts/update-package-manifests.sh "$VERSION" dist/SHA256SUMS.txt .
+          git add Casks bucket packaging/winget packaging/aur
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(packaging): sync package manager manifests for ${TAG}"
+            git push origin main
           fi

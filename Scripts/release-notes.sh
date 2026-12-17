@@ -48,14 +48,22 @@ cat <<NOTES
 - **MSI 安装包（推荐，免管理员权限） / Windows MSI Installer**: \`AntigravityUsageMonitor-v${VERSION}-win64.msi\` / \`win-arm64.msi\`
 - **NSIS 安装包（免管理员权限） / Per-User NSIS Installer**: \`AntigravityUsageMonitor-v${VERSION}-win64-setup.exe\` / \`win-arm64-setup.exe\`
 - **便携版 / Portable ZIP**: \`AntigravityUsageMonitor-v${VERSION}-win64-portable.zip\` / \`win-arm64-portable.zip\`
+- **Scoop 一键安装**: \`scoop bucket add aum https://github.com/gnmsss/antigravity-usage-monitor && scoop install aum/antigravity-usage-monitor\`
+- **Winget 清单**: 仓库 \`packaging/winget/\`（支持 \`winget install --manifest packaging/winget\`）
 
 ### 2. Linux（x86_64 & ARM64 · Rust + GPUI 原生客户端）
 
 - **Debian / Ubuntu 安装包 / DEB Package**: \`AntigravityUsageMonitor-v${VERSION}-linux-x86_64.deb\` / \`linux-aarch64.deb\`
+- **Fedora / RHEL / openSUSE 安装包 / RPM Package**: \`AntigravityUsageMonitor-v${VERSION}-linux-x86_64.rpm\` / \`linux-aarch64.rpm\`
+- **通用单文件 AppImage（支持应用内自动升级）**: \`AntigravityUsageMonitor-v${VERSION}-linux-x86_64.AppImage\` / \`linux-aarch64.AppImage\`
 - **通用便携归档包 / Tarball**: \`AntigravityUsageMonitor-v${VERSION}-linux-x86_64.tar.gz\` / \`linux-aarch64.tar.gz\`（内置 \`.desktop\`、Waybar 配置模板与 KDE Plasma 6 Plasmoid，支持 \`--bar-json\`）
+- **Arch Linux (AUR)**: 仓库 \`packaging/aur/PKGBUILD\`（\`makepkg -si\`）
 
 ### 3. macOS 15+（Swift 原版 & Rust 跨平台版）
 
+- **Homebrew Cask（推荐，直接可用）**:
+  - Rust + GPUI（Apple Silicon & Intel）: \`brew tap gnmsss/antigravity-usage-monitor https://github.com/gnmsss/antigravity-usage-monitor && brew install --cask antigravity-usage-monitor-rust\`
+  - 原版 Swift 6（Apple Silicon）: \`brew install --cask antigravity-usage-monitor\`
 - **原版 Swift 6（Apple Silicon）**: \`AntigravityUsageMonitor-${VERSION}-macOS-arm64.dmg\` / \`.zip\`
 - **Rust + GPUI（Apple Silicon / Intel）**: \`AntigravityUsageMonitor-Rust-v${VERSION}-macOS-arm64.dmg\` / \`macOS-x64.dmg\`
 

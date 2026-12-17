@@ -95,6 +95,7 @@ final class FormattingTests: XCTestCase {
           "html_url": "https://github.com/cassianpan/antigravity-usage-monitor/releases/tag/v0.2.0",
           "body": "Notes",
           "assets": [
+            {"name": "AntigravityUsageMonitor-Rust-v0.2.0-macOS-arm64.zip", "browser_download_url": "https://objects.githubusercontent.com/rust-app.zip"},
             {"name": "AntigravityUsageMonitor-0.2.0-macOS-arm64.zip", "browser_download_url": "https://objects.githubusercontent.com/app.zip"},
             {"name": "SHA256SUMS.txt", "browser_download_url": "https://release-assets.githubusercontent.com/SHA256SUMS.txt"}
           ]
