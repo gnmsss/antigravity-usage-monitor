@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: gnmsss.AntigravityUsageMonitor
-PackageVersion: 0.7.1
+PackageVersion: 0.8.0
 InstallerLocale: en-US
 Platform:
   - Windows.Desktop
@@ -16,14 +16,14 @@ ReleaseDate: 2026-12-17
 AppsAndFeaturesEntries:
   - DisplayName: Antigravity Usage Monitor
     Publisher: Antigravity Usage Monitor
-    DisplayVersion: 0.7.1
+    DisplayVersion: 0.8.0
     UpgradeCode: '{8E3B1B8D-7A42-4D9A-9D5E-1A4C52E89B41}'
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.1/AntigravityUsageMonitor-v0.7.1-win64.msi
-    InstallerSha256: 2CA9258366512411371882A5E42BE910AA869FFBEBE888BB253825B113AFEF6E
+    InstallerUrl: https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.8.0/AntigravityUsageMonitor-v0.8.0-win64.msi
+    InstallerSha256: A15A1550DA87F1226FA0DAD104B85034BF46B79C6FEC28E950D80B4095A4C679
   - Architecture: arm64
-    InstallerUrl: https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.1/AntigravityUsageMonitor-v0.7.1-win-arm64.msi
-    InstallerSha256: C85F3767F3D0C6A8C7DCC2FD4135111745D1882230AE9A28E72503FD2987240F
+    InstallerUrl: https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.8.0/AntigravityUsageMonitor-v0.8.0-win-arm64.msi
+    InstallerSha256: A294FAA19C0940289F0F968423B4304C482E2D029102177D4254C51375D8ACA6
 ManifestType: installer
 ManifestVersion: 1.6.0
