@@ -157,7 +157,7 @@ xattr -dr com.apple.quarantine "/Applications/Antigravity Usage Monitor.app"
 
 同一套桌面客户端默认处于**纯本地单机模式**（无需任何服务器、零联网上报）；如需管理家庭拼车或汇总多账号/多设备，可在 **设置中心 › 群组云同步** 按需接入自己部署的 [`hub/`](hub/README.md)：
 
-- **共享池模式（家庭组拼车）**：按 Gemini / 3P(Claude) 双池核算每位成员占共享池比例与约定份额，服务端高水位防删日志保护，切回个人号自动暂停上报防混算。
+- **共享池模式（家庭组拼车）**：按 Gemini / 3P(Claude) 双池核算每位成员占共享池比例与约定份额，服务端高水位防删日志保护，切回个人号自动暂停上报防混算，并可选开启**多渠道 Webhook 告警**（飞书 / 钉钉 / 企业微信 / Discord / Telegram）与官方 **0-Token `PreInvocation` 超额拦截钩子**（`--family-guard`，一键可逆安装）。
 - **独立池模式（多账号 / 多设备）**：集中查看多个独享账号各自的 5h/周余量，同一账号跨公司/家里多台设备自动归并统计。
 - **Cloudflare 免费层 / VPS 自托管二选一**：[`hub/`](hub/README.md) 零第三方依赖，同一份代码支持 **Cloudflare Workers + D1（0 元免费）** 或 **VPS / NAS Docker + SQLite（无请求上限）**。桌面端粘贴邀请码（`aum-hub://join?d=...`）或手动填网址 + Token 即可秒连，并可随时自查上报的纯数值原始 JSON。
 

@@ -69,6 +69,106 @@ fn main() {
         std::process::exit(code);
     }
 
+    // 0b. Self-hosted `--family-guard` (`PreInvocation` 0-Token over-quota guard hook):
+    //     zero GUI init, NEVER reads user prompt text, ALWAYS exits 0 with strict protojson stdout.
+    if args.iter().any(|a| a == usage_core::FAMILY_GUARD_FLAG) {
+        use std::io::Read as _;
+        let mut stdin_buf = String::new();
+        let _ = std::io::stdin().take(256 * 1024).read_to_string(&mut stdin_buf);
+        let requested_model = usage_core::extract_hook_model_name(&stdin_buf);
+
+        let opts = build_cli_engine_options(&args);
+        let paths = resolve_paths(&opts.path_options);
+        let mut hub_store = usage_core::HubSettingsStore::new(paths.hub_settings_path);
+        let hub_settings = hub_store.load();
+        if !hub_settings.has_active_connections() {
+            println!("{{}}");
+            return;
+        }
+
+        let now_ms = Utc::now().timestamp_millis();
+        let mut guard_store = usage_core::HubGuardCacheStore::new(paths.hub_guard_cache_path);
+        let mut entries = guard_store.load();
+
+        // Read local snapshot email & fallback model (read-only, zero prompt access).
+        let (snap_email, snap_model) = std::fs::read_to_string(&paths.snapshot_path)
+            .ok()
+            .and_then(|txt| serde_json::from_str::<serde_json::Value>(&txt).ok())
+            .map(|v| {
+                let email = v
+                    .get("email")
+                    .and_then(|e| e.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let model = v
+                    .get("model")
+                    .and_then(|m| m.get("id").or_else(|| m.get("display_name")))
+                    .and_then(|s| s.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                (email, model)
+            })
+            .unwrap_or((None, None));
+
+        // If any active shared_pool entry is currently blocked or stale (> 2 min), do a fast
+        // 2.5s live refresh against `/api/v1/guard` so admin unlocks take effect immediately.
+        let mut updated_any = false;
+        for conn in hub_settings
+            .connections
+            .iter()
+            .filter(|c| c.enabled && c.pool_mode == usage_core::HubPoolMode::SharedPool)
+        {
+            if !usage_core::account_matches_bound_email(&conn.bound_email, snap_email.as_deref()) {
+                continue;
+            }
+            let cached = entries.iter().find(|e| e.connection_id == conn.id);
+            let needs_live = match cached {
+                None => true,
+                Some(e) => {
+                    e.policy.locked
+                        || e.policy.block_gemini
+                        || e.policy.block_third_party
+                        || (now_ms - e.updated_at_ms > 120_000)
+                }
+            };
+            if needs_live {
+                if let Ok(Some(fresh_policy)) = platform::hub_sync::fetch_hub_guard_policy(conn) {
+                    let fresh_entry = usage_core::HubGuardCacheEntry {
+                        connection_id: conn.id.clone(),
+                        group_name: conn.group_name.clone(),
+                        bound_email: conn.bound_email.clone(),
+                        pool_mode: conn.pool_mode,
+                        policy: fresh_policy,
+                        updated_at_ms: now_ms,
+                    };
+                    if let Some(slot) = entries
+                        .iter_mut()
+                        .find(|e| e.connection_id == fresh_entry.connection_id)
+                    {
+                        *slot = fresh_entry;
+                    } else {
+                        entries.push(fresh_entry);
+                    }
+                    updated_any = true;
+                }
+            }
+        }
+        if updated_any {
+            let _ = guard_store.save(&entries);
+        }
+
+        let decision = usage_core::evaluate_pre_invocation_guard(
+            requested_model.as_deref(),
+            snap_model.as_deref(),
+            snap_email.as_deref(),
+            &hub_settings,
+            &entries,
+            now_ms,
+        );
+        println!("{}", decision.to_protojson_stdout());
+        return;
+    }
+
     // 1. Self-hosted `--statusline-bridge` subcommand: zero GUI init, atomic write, ALWAYS exits 0.
     if args.iter().any(|a| a == STATUSLINE_BRIDGE_FLAG) {
         let paths = resolve_paths(&PathResolverOptions {
@@ -90,7 +190,7 @@ fn main() {
         std::process::exit(code);
     }
 
-    // 1b. Clean reversible bridge uninstall (invoked by Windows uninstaller or CLI).
+    // 1b. Clean reversible bridge & guard hook uninstall (invoked by Windows uninstaller or CLI).
     if args.iter().any(|a| a == "--uninstall-bridge") {
         let paths = resolve_paths(&PathResolverOptions {
             home_dir: arg_value(&args, "--home-dir").map(PathBuf::from),
@@ -98,6 +198,9 @@ fn main() {
         });
         let cli_dir = default_cli_config_dir(&paths.home_dir);
         let app_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
+        let guard_installer =
+            usage_core::FamilyGuardHookInstaller::new(&paths.home_dir, app_exe.clone());
+        let _ = guard_installer.uninstall();
         let installer = usage_core::StatusLineBridgeInstaller::new(cli_dir, app_exe);
         match installer.uninstall() {
             Ok(()) => return,
@@ -274,6 +377,18 @@ fn main() {
             }
             match platform::hub_sync::sync_hub_connection(conn, &req) {
                 Ok((snap, _)) => {
+                    if let Some(ref gp) = snap.guard_policy {
+                        let mut guard_store =
+                            usage_core::HubGuardCacheStore::new(paths.hub_guard_cache_path.clone());
+                        let _ = guard_store.upsert_entry(usage_core::HubGuardCacheEntry {
+                            connection_id: conn.id.clone(),
+                            group_name: snap.group.name.clone(),
+                            bound_email: conn.bound_email.clone(),
+                            pool_mode: snap.group.mode,
+                            policy: gp.clone(),
+                            updated_at_ms: now_ms,
+                        });
+                    }
                     println!(
                         "HUB_SYNCED: {} ({}) members={} week_usd=${:.2}",
                         snap.group.name,

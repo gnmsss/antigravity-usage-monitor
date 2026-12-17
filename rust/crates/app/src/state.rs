@@ -10,9 +10,9 @@ use gpui::{
 use platform::{NativeHostState, PanelAnchor, PlatformEvent, PlatformHost};
 use usage_core::{
     AppPreferences, AppUpdateInfo, BridgeStatus, DEFAULT_RELEASES_PAGE_URL, ExternalSourceRecord,
-    FloatingWidgetMode, HubConnectionRuntimeState, HubDeployHint, HubRunMode, HubSettings,
-    LiveProcessInfo, MonitorSnapshot, NotificationSeverity, SessionDetailsBuildResult, SpendPeriod,
-    UpdateCheckResult, UpdatePhase,
+    FamilyGuardHookStatus, FloatingWidgetMode, HubConnectionRuntimeState, HubDeployHint,
+    HubRunMode, HubSettings, LiveProcessInfo, MonitorSnapshot, NotificationSeverity,
+    SessionDetailsBuildResult, SpendPeriod, UpdateCheckResult, UpdatePhase,
 };
 
 use crate::ui::dashboard::{DASHBOARD_HEIGHT_DIP, DASHBOARD_WIDTH_DIP, DashboardWindowView};
@@ -61,6 +61,7 @@ pub struct AppState {
     pub last_notified_update_version: Option<String>,
     pub hub_settings: HubSettings,
     pub hub_states: Vec<HubConnectionRuntimeState>,
+    pub hub_guard_hook_status: FamilyGuardHookStatus,
     pub hub_status_message: Option<String>,
     pub hub_audit_open_id: Option<String>,
     pub hub_manual_url: String,
@@ -114,6 +115,7 @@ impl AppState {
             last_notified_update_version: None,
             hub_settings: HubSettings::default(),
             hub_states: Vec::new(),
+            hub_guard_hook_status: FamilyGuardHookStatus::NotInstalled,
             hub_status_message: None,
             hub_audit_open_id: None,
             hub_manual_url: String::new(),
@@ -163,10 +165,12 @@ impl AppState {
             WorkerMessage::HubStateUpdated {
                 settings,
                 states,
+                guard_hook_status,
                 status_message,
             } => {
                 self.hub_settings = settings;
                 self.hub_states = states;
+                self.hub_guard_hook_status = guard_hook_status;
                 self.hub_status_message = status_message;
                 cx.notify();
             }
@@ -573,6 +577,24 @@ impl AppState {
             self.hub_audit_open_id = None;
         } else {
             self.hub_audit_open_id = Some(connection_id);
+        }
+        cx.notify();
+    }
+
+    pub fn install_family_guard_hook(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref worker) = self.worker {
+            if let Ok(guard) = worker.lock() {
+                guard.install_family_guard_hook();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn uninstall_family_guard_hook(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref worker) = self.worker {
+            if let Ok(guard) = worker.lock() {
+                guard.uninstall_family_guard_hook();
+            }
         }
         cx.notify();
     }

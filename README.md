@@ -157,7 +157,7 @@ xattr -dr com.apple.quarantine "/Applications/Antigravity Usage Monitor.app"
 
 The same desktop client defaults to **100% local Standalone Mode** (zero server required) and optionally connects under **Settings › Group Sync** to your own self-hosted [`hub/`](hub/README.md) instance:
 
-- **Shared Pool Mode (Family Group):** Splits Gemini & 3P(Claude) usage shares across up to 6 members, preserves monotonic high-watermarks against local log deletion, and auto-pauses upload when switched to a personal account.
+- **Shared Pool Mode (Family Group):** Splits Gemini & 3P(Claude) usage shares across up to 6 members, preserves monotonic high-watermarks against local log deletion, auto-pauses upload when switched to a personal account, and supports **multi-channel Webhook alerts** (Feishu / DingTalk / WeCom / Discord / Telegram) plus an optional **0-Token `PreInvocation` guard hook** (`--family-guard`, reversible `~/.gemini/config/hooks.json` install).
 - **Independent Pool Mode (Multi-Account / Multi-Device):** Tracks independent 5h/weekly quotas across your own multiple accounts or multiple computers in one view.
 - **Zero-dependency Dual Deployment:** Deploy [`hub/`](hub/README.md) for free on **Cloudflare Workers + D1** or self-host on any **VPS / NAS via Docker Compose + SQLite (WAL)** with zero request limits. Join from the desktop app via one-click invite code (`aum-hub://join?d=...`) or manual URL + Token, and audit the exact pure-numeric JSON payload anytime.
 

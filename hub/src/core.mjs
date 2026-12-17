@@ -4,6 +4,7 @@
 //   - Docker / VPS Node.js 22+ + built-in node:sqlite (`src/server.mjs`)
 
 import { renderDashboardHtml } from './ui.mjs';
+import { maybeDispatchDeduplicatedWebhook, sendWebhookAlert, validateWebhookUrl } from './webhooks.mjs';
 
 export const HUB_VERSION = '0.8.0';
 const MAX_BODY_BYTES = 128 * 1024;
@@ -424,6 +425,10 @@ export async function buildGroupSnapshot(db, groupId, selfMemberId = null, nowMs
     ? memberSnapshots.find((m) => m.id === selfMemberId) || null
     : null;
 
+  const guardPolicy = selfMember
+    ? buildMemberGuardPolicy(group, selfMember, sharedOfficialQuota, nowMs)
+    : null;
+
   return {
     ok: true,
     hubVersion: HUB_VERSION,
@@ -435,6 +440,7 @@ export async function buildGroupSnapshot(db, groupId, selfMemberId = null, nowMs
       updatedAtMs: Number(group.updated_at_ms || nowMs),
     },
     selfMember,
+    guardPolicy,
     sharedOfficialQuota,
     members: memberSnapshots,
     totals: {
@@ -449,6 +455,37 @@ export async function buildGroupSnapshot(db, groupId, selfMemberId = null, nowMs
       highWatermarkProtections,
       staleMembersCount,
     },
+  };
+}
+
+export function buildMemberGuardPolicy(group, memberSnap, sharedOfficialQuota, nowMs = Date.now()) {
+  const policy = group.over_quota_policy || 'notify';
+  const isShared = group.mode === 'shared_pool';
+  const isAdminExempt = Boolean(memberSnap.isAdmin);
+  const manualLocked = Boolean(memberSnap.locked);
+
+  // Admin is never auto-locked out of their own group; manual lock still applies if explicitly set.
+  const autoBlockGemini =
+    isShared && policy === 'auto_lock' && !isAdminExempt && Boolean(memberSnap.geminiOverQuota);
+  const autoBlockTp =
+    isShared && policy === 'auto_lock' && !isAdminExempt && Boolean(memberSnap.thirdPartyOverQuota);
+
+  return {
+    policy,
+    locked: manualLocked,
+    lockReason: memberSnap.lockReason || '',
+    blockGemini: manualLocked || autoBlockGemini,
+    blockThirdParty: manualLocked || autoBlockTp,
+    geminiShareOfPoolPct: memberSnap.geminiShareOfPoolPct,
+    quotaGeminiPct: memberSnap.quotaGeminiPct,
+    geminiQuotaUsagePct: memberSnap.geminiQuotaUsagePct,
+    thirdPartyShareOfPoolPct: memberSnap.thirdPartyShareOfPoolPct,
+    quotaThirdPartyPct: memberSnap.quotaThirdPartyPct,
+    thirdPartyQuotaUsagePct: memberSnap.thirdPartyQuotaUsagePct,
+    geminiResetAtMs: sharedOfficialQuota?.geminiWeeklyResetAtMs ?? null,
+    thirdPartyResetAtMs: sharedOfficialQuota?.thirdPartyWeeklyResetAtMs ?? null,
+    isAdminExempt,
+    evaluatedAtMs: nowMs,
   };
 }
 
@@ -699,6 +736,58 @@ export async function handleHubRequest(request, db, config = {}) {
       }
 
       const snapshot = await buildGroupSnapshot(db, member.group_id, member.id, nowMs);
+
+      // Best-effort deduplicated Webhook alerts on over-quota or high-watermark decrease
+      const groupRow = await db.first(`SELECT name, mode, webhook_url FROM groups WHERE id = ?`, [
+        member.group_id,
+      ]);
+      const webhookUrl = String(groupRow?.webhook_url || '').trim();
+      if (webhookUrl && !emailSkipped && snapshot?.selfMember) {
+        const self = snapshot.selfMember;
+        if (highWatermarkTriggered > 0) {
+          await maybeDispatchDeduplicatedWebhook(db, {
+            groupId: member.group_id,
+            groupName: groupRow.name,
+            webhookUrl,
+            memberId: member.id,
+            memberName: member.name,
+            kind: 'log_decrease_detected',
+            title: `⚠️ [${groupRow.name}] 触发高水位防删保护`,
+            text: `成员「${member.name}」本次上报用量低于历史高水位（${highWatermarkTriggered} 项已自动保留原值防少算）。`,
+            cooldownMs: 30 * 60 * 1000,
+            nowMs,
+          });
+        }
+        if (groupRow.mode === 'shared_pool' && self.geminiOverQuota) {
+          await maybeDispatchDeduplicatedWebhook(db, {
+            groupId: member.group_id,
+            groupName: groupRow.name,
+            webhookUrl,
+            memberId: member.id,
+            memberName: member.name,
+            kind: 'over_quota_gemini',
+            title: `🚨 [${groupRow.name}] Gemini 共享池超额提醒`,
+            text: `成员「${member.name}」Gemini 共享池占比已达 ${self.geminiShareOfPoolPct.toFixed(1)}%（约定份额 ${self.quotaGeminiPct}%，使用率 ${self.geminiQuotaUsagePct.toFixed(0)}%）。`,
+            cooldownMs: 4 * 3600 * 1000,
+            nowMs,
+          });
+        }
+        if (groupRow.mode === 'shared_pool' && self.thirdPartyOverQuota) {
+          await maybeDispatchDeduplicatedWebhook(db, {
+            groupId: member.group_id,
+            groupName: groupRow.name,
+            webhookUrl,
+            memberId: member.id,
+            memberName: member.name,
+            kind: 'over_quota_third_party',
+            title: `🚨 [${groupRow.name}] 3P / Claude 共享池超额提醒`,
+            text: `成员「${member.name}」3P 共享池占比已达 ${self.thirdPartyShareOfPoolPct.toFixed(1)}%（约定份额 ${self.quotaThirdPartyPct}%，使用率 ${self.thirdPartyQuotaUsagePct.toFixed(0)}%）。`,
+            cooldownMs: 4 * 3600 * 1000,
+            nowMs,
+          });
+        }
+      }
+
       return jsonResponse({
         ...snapshot,
         syncStatus: {
@@ -707,6 +796,19 @@ export async function handleHubRequest(request, db, config = {}) {
           highWatermarkTriggered,
           syncedAtMs: nowMs,
         },
+      });
+    }
+
+    // 4b. Fast guard policy check (`POST /api/v1/guard`) for live unlock / PreInvocation hook verification
+    if ((method === 'POST' || method === 'GET') && path === '/api/v1/guard') {
+      const member = await authenticateMember(request, db);
+      if (!member) return errorResponse('Unauthorized member token', 401);
+      const nowMs = Date.now();
+      const snapshot = await buildGroupSnapshot(db, member.group_id, member.id, nowMs);
+      return jsonResponse({
+        ok: true,
+        group: snapshot?.group || null,
+        guardPolicy: snapshot?.guardPolicy || null,
       });
     }
 
@@ -748,7 +850,7 @@ export async function handleHubRequest(request, db, config = {}) {
         const policy = ['notify', 'manual_lock', 'auto_lock'].includes(body.overQuotaPolicy)
           ? body.overQuotaPolicy
           : 'notify';
-        const webhookUrl = sanitizeString(body.webhookUrl || '', 400);
+        const webhookUrl = validateWebhookUrl(body.webhookUrl || '');
         const nowMs = Date.now();
         const id = randomToken('grp', 8);
 
@@ -784,7 +886,7 @@ export async function handleHubRequest(request, db, config = {}) {
             : existing.over_quota_policy;
           const webhookUrl =
             body.webhookUrl !== undefined
-              ? sanitizeString(body.webhookUrl, 400)
+              ? validateWebhookUrl(body.webhookUrl)
               : existing.webhook_url;
           const nowMs = Date.now();
           await db.run(
@@ -870,6 +972,30 @@ export async function handleHubRequest(request, db, config = {}) {
         return jsonResponse({ ok: true, events });
       }
 
+      // POST /api/v1/admin/groups/:id/test-webhook
+      const testWhMatch = path.match(/^\/api\/v1\/admin\/groups\/([a-zA-Z0-9_-]+)\/test-webhook$/);
+      if (testWhMatch && method === 'POST') {
+        const groupId = testWhMatch[1];
+        const group = await db.first(`SELECT * FROM groups WHERE id = ?`, [groupId]);
+        if (!group) return errorResponse('Group not found', 404);
+        const body = await readJsonBody(request);
+        const targetUrl =
+          body.webhookUrl !== undefined
+            ? validateWebhookUrl(body.webhookUrl)
+            : String(group.webhook_url || '').trim();
+        if (!targetUrl) {
+          return errorResponse('请先配置 Webhook 地址', 400);
+        }
+        const outcome = await sendWebhookAlert(targetUrl, {
+          event: 'test',
+          title: `✦ [${group.name}] Antigravity Group Hub 告警通道测试`,
+          text: 'Webhook 连通正常！当成员超出约定份额、触发防删高水位或被管理员锁定时，将自动推送通知至此群组。',
+          groupId: group.id,
+          groupName: group.name,
+        });
+        return jsonResponse({ ok: outcome.sent, outcome }, outcome.sent ? 200 : 502);
+      }
+
       // PATCH / DELETE /api/v1/admin/members/:id
       const memberMatch = path.match(/^\/api\/v1\/admin\/members\/([a-zA-Z0-9_-]+)$/);
       if (memberMatch) {
@@ -907,6 +1033,32 @@ export async function handleHubRequest(request, db, config = {}) {
             [name || existing.name, boundEmail, qGem, qTp, locked, lockReason, nowMs, memberId]
           );
           await db.run(`UPDATE groups SET updated_at_ms = ? WHERE id = ?`, [nowMs, existing.group_id]);
+
+          if (locked !== Number(existing.locked)) {
+            const grp = await db.first(`SELECT name, webhook_url FROM groups WHERE id = ?`, [
+              existing.group_id,
+            ]);
+            const kind = locked === 1 ? 'member_locked' : 'member_unlocked';
+            const detail =
+              locked === 1
+                ? `管理员手动锁定成员「${name || existing.name}」${lockReason ? `：${lockReason}` : ''}`
+                : `管理员已解锁成员「${name || existing.name}」`;
+            await db.run(
+              `INSERT INTO audit_events (group_id, member_id, device_id, kind, detail, created_at_ms)
+               VALUES (?, ?, '', ?, ?, ?)`,
+              [existing.group_id, memberId, kind, detail, nowMs]
+            );
+            if (grp?.webhook_url) {
+              await sendWebhookAlert(grp.webhook_url, {
+                event: kind,
+                title: locked === 1 ? `🔒 [${grp.name}] 成员已锁定` : `🔓 [${grp.name}] 成员已解锁`,
+                text: detail,
+                groupId: existing.group_id,
+                groupName: grp.name,
+                memberName: name || existing.name,
+              });
+            }
+          }
           return jsonResponse({ ok: true, id: memberId });
         }
 

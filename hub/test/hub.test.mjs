@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import test from 'node:test';
 
 import { createHubHttpServer, openSqliteHubDb } from '../src/server.mjs';
+import { buildWebhookRequest } from '../src/webhooks.mjs';
 
 async function startTestHub(adminKey = 'test-admin-secret-12345') {
   const db = openSqliteHubDb(':memory:');
@@ -263,5 +265,167 @@ test('Independent Pool mode: multi-device aggregation and independent official q
     assert.equal(altSync.json.totals.weekCostUsd, 10.5);
   } finally {
     await hub.close();
+  }
+});
+
+test('Phase 2: auto_lock dual-pool guardPolicy, admin exemption & deduplicated webhook alerts', async () => {
+  const receivedWebhooks = [];
+  const webhookServer = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    receivedWebhooks.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise((resolve) => webhookServer.listen(0, '127.0.0.1', resolve));
+  const whUrl = `http://127.0.0.1:${webhookServer.address().port}/hook`;
+
+  const hub = await startTestHub();
+  try {
+    // Verify multi-platform payload builders
+    assert.equal(
+      buildWebhookRequest('https://open.feishu.cn/open-apis/bot/v2/hook/abc', {
+        title: 'T',
+        text: 'B',
+      }).body.msg_type,
+      'text'
+    );
+    assert.equal(
+      buildWebhookRequest('https://oapi.dingtalk.com/robot/send?access_token=x', {
+        title: 'T',
+        text: 'B',
+      }).body.msgtype,
+      'text'
+    );
+    assert.equal(
+      buildWebhookRequest('https://discord.com/api/webhooks/1/2', {
+        title: 'T',
+        text: 'B',
+      }).body.content,
+      'T\nB'
+    );
+    assert.equal(
+      buildWebhookRequest('telegram://bot123/chat456', { title: 'T', text: 'B' }).url,
+      'https://api.telegram.org/botbot123/sendMessage'
+    );
+
+    const adminHeaders = { 'x-admin-key': hub.adminKey };
+    const created = await reqJson(hub.baseUrl, '/api/v1/admin/groups', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: {
+        name: '家庭管控组',
+        mode: 'shared_pool',
+        overQuotaPolicy: 'auto_lock',
+        webhookUrl: whUrl,
+      },
+    });
+    const groupId = created.json.id;
+
+    // Test admin webhook test endpoint
+    const whTest = await reqJson(hub.baseUrl, `/api/v1/admin/groups/${groupId}/test-webhook`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: {},
+    });
+    assert.equal(whTest.status, 200);
+    assert.equal(receivedWebhooks.length, 1);
+    assert.equal(receivedWebhooks[0].event, 'test');
+
+    // Add Admin (exempt from auto_lock, 60% quota) and Member Bob (20% Gemini / 20% 3P)
+    const adminMem = await reqJson(hub.baseUrl, `/api/v1/admin/groups/${groupId}/members`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: { name: 'Owner', quotaGeminiPct: 60, quotaThirdPartyPct: 60, isAdmin: true },
+    });
+    const bobMem = await reqJson(hub.baseUrl, `/api/v1/admin/groups/${groupId}/members`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: { name: 'Bob', quotaGeminiPct: 20, quotaThirdPartyPct: 20, isAdmin: false },
+    });
+
+    const today = new Date().toISOString().slice(0, 10);
+
+    // Owner syncs small baseline ($2 Gemini, $10 3P) + official weekly pool (60% Gemini, 20% 3P)
+    const ownerSync = await reqJson(hub.baseUrl, '/api/v1/sync', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${adminMem.json.token}` },
+      body: {
+        deviceId: 'dev_owner',
+        buckets: [
+          { dayKey: today, pool: 'gemini', inputTokens: 10000, outputTokens: 2000, costUsd: 2.0, requests: 2 },
+          { dayKey: today, pool: 'third_party', inputTokens: 50000, outputTokens: 10000, costUsd: 10.0, requests: 5 },
+        ],
+        officialQuota: {
+          hasSnapshot: true,
+          capturedAtMs: Date.now(),
+          gemini5hUsedPct: 40,
+          geminiWeeklyUsedPct: 60,
+          thirdParty5hUsedPct: 10,
+          thirdPartyWeeklyUsedPct: 20,
+        },
+      },
+    });
+    assert.equal(ownerSync.json.guardPolicy.isAdminExempt, true);
+    assert.equal(ownerSync.json.guardPolicy.blockGemini, false);
+
+    // Bob syncs heavy Gemini ($8 -> 80% of 60% = 48% > 20% quota => OVER!) but tiny 3P ($1 -> 9% of 20% = 1.8% < 20% => OK!)
+    const bobSync = await reqJson(hub.baseUrl, '/api/v1/sync', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bobMem.json.token}` },
+      body: {
+        deviceId: 'dev_bob',
+        buckets: [
+          { dayKey: today, pool: 'gemini', inputTokens: 80000, outputTokens: 20000, costUsd: 8.0, requests: 10 },
+          { dayKey: today, pool: 'third_party', inputTokens: 5000, outputTokens: 1000, costUsd: 1.0, requests: 1 },
+        ],
+      },
+    });
+    assert.equal(bobSync.status, 200);
+    assert.equal(bobSync.json.guardPolicy.blockGemini, true);
+    assert.equal(bobSync.json.guardPolicy.blockThirdParty, false); // Dual-pool independent allow!
+    assert.equal(receivedWebhooks.length, 2); // Over-quota Gemini alert delivered!
+    assert.equal(receivedWebhooks[1].event, 'over_quota_gemini');
+
+    // Second sync within 4h cooldown must NOT duplicate webhook
+    await reqJson(hub.baseUrl, '/api/v1/sync', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bobMem.json.token}` },
+      body: {
+        deviceId: 'dev_bob',
+        buckets: [
+          { dayKey: today, pool: 'gemini', inputTokens: 85000, outputTokens: 21000, costUsd: 8.5, requests: 11 },
+        ],
+      },
+    });
+    assert.equal(receivedWebhooks.length, 2); // Deduplicated!
+
+    // Fast POST /api/v1/guard endpoint reflects exact state
+    const guardCheck = await reqJson(hub.baseUrl, '/api/v1/guard', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bobMem.json.token}` },
+    });
+    assert.equal(guardCheck.status, 200);
+    assert.equal(guardCheck.json.guardPolicy.blockGemini, true);
+    assert.equal(guardCheck.json.guardPolicy.blockThirdParty, false);
+
+    // Admin manually locks Bob -> BOTH pools blocked immediately + lock webhook delivered
+    await reqJson(hub.baseUrl, `/api/v1/admin/members/${bobMem.json.member.id}`, {
+      method: 'PATCH',
+      headers: adminHeaders,
+      body: { locked: true, lockReason: '请先对账' },
+    });
+    const guardLocked = await reqJson(hub.baseUrl, '/api/v1/guard', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bobMem.json.token}` },
+    });
+    assert.equal(guardLocked.json.guardPolicy.locked, true);
+    assert.equal(guardLocked.json.guardPolicy.blockGemini, true);
+    assert.equal(guardLocked.json.guardPolicy.blockThirdParty, true);
+    assert.equal(receivedWebhooks.length, 3);
+    assert.equal(receivedWebhooks[2].event, 'member_locked');
+  } finally {
+    await hub.close();
+    await new Promise((resolve) => webhookServer.close(resolve));
   }
 });

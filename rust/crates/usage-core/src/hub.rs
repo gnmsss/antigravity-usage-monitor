@@ -4,8 +4,10 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::formatting::format_countdown_seconds;
 use crate::fs_safe::{
-    VersionedLoadResult, fnv1a64, load_versioned_json, save_private_file_atomic,
+    VersionedLoadResult, fnv1a64, is_path_symlink_free, load_versioned_json,
+    save_private_file_atomic,
 };
 use crate::pricing::{cost_usd, is_gemini_quota_family, price_for};
 use crate::quota::{OfficialQuotaPayload, QuotaWindowKind};
@@ -433,6 +435,393 @@ pub struct HubSyncRequest {
     pub official_quota: HubOfficialQuotaSummary,
 }
 
+pub const FAMILY_GUARD_FLAG: &str = "--family-guard";
+pub const FAMILY_GUARD_HOOK_KEY: &str = "antigravity-usage-monitor-family-guard";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubGuardCacheEntry {
+    pub connection_id: String,
+    pub group_name: String,
+    pub bound_email: String,
+    pub pool_mode: HubPoolMode,
+    pub policy: HubGuardPolicy,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HubGuardCacheFile {
+    version: u32,
+    updated_at: String,
+    entries: Vec<HubGuardCacheEntry>,
+}
+
+fn validate_guard_cache_file(raw: &serde_json::Value) -> Option<HubGuardCacheFile> {
+    let obj = raw.as_object()?;
+    if obj.get("version")?.as_u64()? != 1 {
+        return None;
+    }
+    let entries: Vec<HubGuardCacheEntry> =
+        serde_json::from_value(obj.get("entries")?.clone()).ok()?;
+    let updated_at = obj
+        .get("updatedAt")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    Some(HubGuardCacheFile {
+        version: 1,
+        updated_at,
+        entries,
+    })
+}
+
+pub struct HubGuardCacheStore {
+    pub file_path: PathBuf,
+    read_only_future_version: bool,
+}
+
+impl HubGuardCacheStore {
+    pub fn new(file_path: PathBuf) -> Self {
+        Self {
+            file_path,
+            read_only_future_version: false,
+        }
+    }
+
+    pub fn load(&mut self) -> Vec<HubGuardCacheEntry> {
+        let now_ms = Utc::now().timestamp_millis();
+        match load_versioned_json(
+            &self.file_path,
+            1,
+            validate_guard_cache_file,
+            now_ms,
+            512 * 1024,
+            false,
+        ) {
+            VersionedLoadResult::Loaded(file) => file.entries,
+            VersionedLoadResult::FutureVersion => {
+                self.read_only_future_version = true;
+                Vec::new()
+            }
+            VersionedLoadResult::Empty | VersionedLoadResult::Unreadable => Vec::new(),
+        }
+    }
+
+    pub fn save(&self, entries: &[HubGuardCacheEntry]) -> bool {
+        if self.read_only_future_version {
+            return false;
+        }
+        let payload = HubGuardCacheFile {
+            version: 1,
+            updated_at: Utc::now().to_rfc3339(),
+            entries: entries.to_vec(),
+        };
+        let Ok(bytes) = serde_json::to_vec_pretty(&payload) else {
+            return false;
+        };
+        save_private_file_atomic(&self.file_path, &bytes)
+    }
+
+    pub fn upsert_entry(&mut self, entry: HubGuardCacheEntry) -> bool {
+        let mut entries = self.load();
+        if let Some(existing) = entries
+            .iter_mut()
+            .find(|e| e.connection_id == entry.connection_id)
+        {
+            *existing = entry;
+        } else {
+            entries.push(entry);
+        }
+        self.save(&entries)
+    }
+
+    pub fn remove_entry(&mut self, connection_id: &str) -> bool {
+        let mut entries = self.load();
+        entries.retain(|e| e.connection_id != connection_id);
+        self.save(&entries)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FamilyGuardHookStatus {
+    Installed,
+    NotInstalled,
+}
+
+/// Reversible installer for the official Antigravity `PreInvocation` 0-Token guard hook
+/// in `~/.gemini/config/hooks.json` (preserves all other user hooks untouched).
+pub struct FamilyGuardHookInstaller {
+    pub hooks_json_path: PathBuf,
+    pub app_executable: PathBuf,
+}
+
+impl FamilyGuardHookInstaller {
+    pub fn new(home_dir: &std::path::Path, app_executable: PathBuf) -> Self {
+        Self {
+            hooks_json_path: home_dir.join(".gemini").join("config").join("hooks.json"),
+            app_executable,
+        }
+    }
+
+    pub fn status(&self) -> FamilyGuardHookStatus {
+        if !self.hooks_json_path.is_file() || !is_path_symlink_free(&self.hooks_json_path, false) {
+            return FamilyGuardHookStatus::NotInstalled;
+        }
+        let Ok(text) = std::fs::read_to_string(&self.hooks_json_path) else {
+            return FamilyGuardHookStatus::NotInstalled;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return FamilyGuardHookStatus::NotInstalled;
+        };
+        let Some(entry) = val.get(FAMILY_GUARD_HOOK_KEY).and_then(|v| v.as_object()) else {
+            return FamilyGuardHookStatus::NotInstalled;
+        };
+        let enabled = entry
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if enabled && entry.get("PreInvocation").is_some() {
+            FamilyGuardHookStatus::Installed
+        } else {
+            FamilyGuardHookStatus::NotInstalled
+        }
+    }
+
+    pub fn install(&self) -> Result<(), String> {
+        if let Some(parent) = self.hooks_json_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("创建 hooks 配置目录失败：{e}"))?;
+        }
+        if self.hooks_json_path.exists() && !is_path_symlink_free(&self.hooks_json_path, false) {
+            return Err("检测到 hooks.json 为符号链接，出于安全考虑拒绝写入".to_string());
+        }
+
+        let mut root_map = if self.hooks_json_path.is_file() {
+            let text = std::fs::read_to_string(&self.hooks_json_path)
+                .map_err(|e| format!("读取现有 hooks.json 失败：{e}"))?;
+            if text.trim().is_empty() {
+                serde_json::Map::new()
+            } else {
+                serde_json::from_str::<serde_json::Value>(&text)
+                    .map_err(|e| format!("现有 hooks.json 格式无效：{e}"))?
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| "现有 hooks.json 顶层必须为 JSON 对象".to_string())?
+            }
+        } else {
+            serde_json::Map::new()
+        };
+
+        let exe_str = self.app_executable.to_string_lossy();
+        let command = format!("\"{exe_str}\" {FAMILY_GUARD_FLAG}");
+        root_map.insert(
+            FAMILY_GUARD_HOOK_KEY.to_string(),
+            serde_json::json!({
+                "enabled": true,
+                "PreInvocation": [
+                    {
+                        "type": "command",
+                        "command": command,
+                        "timeout": 5
+                    }
+                ]
+            }),
+        );
+
+        let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(root_map))
+            .map_err(|e| format!("序列化 hooks.json 失败：{e}"))?;
+        if !save_private_file_atomic(&self.hooks_json_path, &bytes) {
+            return Err("写入 hooks.json 失败".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn uninstall(&self) -> Result<(), String> {
+        if !self.hooks_json_path.is_file() {
+            return Ok(());
+        }
+        if !is_path_symlink_free(&self.hooks_json_path, false) {
+            return Err("检测到 hooks.json 为符号链接，已拒绝修改".to_string());
+        }
+        let text = std::fs::read_to_string(&self.hooks_json_path)
+            .map_err(|e| format!("读取 hooks.json 失败：{e}"))?;
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return Ok(());
+        };
+        let Some(map) = val.as_object_mut() else {
+            return Ok(());
+        };
+        if map.remove(FAMILY_GUARD_HOOK_KEY).is_none() {
+            return Ok(());
+        }
+        if map.is_empty() {
+            let _ = std::fs::remove_file(&self.hooks_json_path);
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec_pretty(&val)
+            .map_err(|e| format!("序列化 hooks.json 失败：{e}"))?;
+        if !save_private_file_atomic(&self.hooks_json_path, &bytes) {
+            return Err("写回 hooks.json 失败".to_string());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreInvocationGuardDecision {
+    Allow,
+    Block { user_message: String },
+}
+
+impl PreInvocationGuardDecision {
+    /// Serializes strictly to Antigravity's official `PreInvocationHookResult` protojson contract.
+    pub fn to_protojson_stdout(&self) -> String {
+        match self {
+            Self::Allow => "{}".to_string(),
+            Self::Block { user_message } => serde_json::json!({
+                "injectSteps": [
+                    {
+                        "errorMessage": {
+                            "userMessage": user_message
+                        }
+                    }
+                ],
+                "terminationBehavior": "terminate"
+            })
+            .to_string(),
+        }
+    }
+}
+
+/// Extracts ONLY `modelName` from the `PreInvocation` stdin payload.
+/// Strictly NEVER reads, stores, or logs `lastUserInput` or any prompt content.
+pub fn extract_hook_model_name(stdin_json: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(stdin_json).ok()?;
+    val.get("modelName")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Evaluates whether the upcoming model invocation should be blocked (0-Token) based on
+/// the active Shared Pool guard policy, dual-pool separation, and personal account bypass.
+pub fn evaluate_pre_invocation_guard(
+    requested_model: Option<&str>,
+    fallback_snapshot_model: Option<&str>,
+    current_email: Option<&str>,
+    hub_settings: &HubSettings,
+    guard_entries: &[HubGuardCacheEntry],
+    now_ms: i64,
+) -> PreInvocationGuardDecision {
+    if hub_settings.mode != HubRunMode::Connected {
+        return PreInvocationGuardDecision::Allow;
+    }
+
+    let effective_model = requested_model
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"))
+        .or_else(|| {
+            fallback_snapshot_model
+                .map(str::trim)
+                .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"))
+        });
+
+    let target_is_third_party = effective_model.is_some_and(|m| !is_gemini_quota_family(m));
+
+    for conn in hub_settings.connections.iter().filter(|c| c.enabled) {
+        if conn.pool_mode != HubPoolMode::SharedPool {
+            continue;
+        }
+        // Personal non-family account auto-bypass
+        if !account_matches_bound_email(&conn.bound_email, current_email) {
+            continue;
+        }
+        let Some(entry) = guard_entries
+            .iter()
+            .find(|e| e.connection_id == conn.id)
+        else {
+            continue;
+        };
+        let p = &entry.policy;
+        if p.locked {
+            let reason_suffix = if p.lock_reason.trim().is_empty() {
+                String::new()
+            } else {
+                format!("（原因：{}）", p.lock_reason.trim())
+            };
+            return PreInvocationGuardDecision::Block {
+                user_message: format!(
+                    "🔒 Antigravity Usage Monitor 家庭组拦截：管理员已锁定你在「{}」中的使用权限{}。本次请求已在发送前 0-Token 阻断；解锁后下一条消息自动恢复，或切换回个人非家庭组账号自动放行。",
+                    entry.group_name, reason_suffix
+                ),
+            };
+        }
+
+        if p.is_admin_exempt {
+            continue;
+        }
+
+        let blocked = if target_is_third_party {
+            p.block_third_party
+        } else {
+            p.block_gemini
+        };
+        if !blocked {
+            continue;
+        }
+
+        let (pool_name, share_pct, quota_pct, usage_pct, reset_at_ms, other_pool_available, other_pool_name) =
+            if target_is_third_party {
+                (
+                    "3P / Claude",
+                    p.third_party_share_of_pool_pct,
+                    p.quota_third_party_pct,
+                    p.third_party_quota_usage_pct,
+                    p.third_party_reset_at_ms,
+                    !p.block_gemini,
+                    "Gemini",
+                )
+            } else {
+                (
+                    "Gemini",
+                    p.gemini_share_of_pool_pct,
+                    p.quota_gemini_pct,
+                    p.gemini_quota_usage_pct,
+                    p.gemini_reset_at_ms,
+                    !p.block_third_party,
+                    "Claude / 3P",
+                )
+            };
+
+        let reset_hint = reset_at_ms
+            .map(|ts| ((ts - now_ms).max(0) as f64) / 1000.0)
+            .filter(|&secs| secs > 60.0)
+            .map(|secs| {
+                format!(
+                    "预计 {} 后随周期重置自动恢复。",
+                    format_countdown_seconds(secs.round() as u64, true)
+                )
+            })
+            .unwrap_or_default();
+
+        let alt_hint = if other_pool_available {
+            format!("当前 {other_pool_name} 池仍有可用额度，请显式切换模型继续使用；或切回非家庭组个人账号自动放行。")
+        } else {
+            "请等待周期重置、联系管理员调整额度，或切回非家庭组个人 Google 账号自动放行。".to_string()
+        };
+
+        return PreInvocationGuardDecision::Block {
+            user_message: format!(
+                "🔒 Antigravity Usage Monitor 家庭组超额拦截（0-Token）：「{}」的 {pool_name} 共享池已超出约定份额（已占共享池 {share_pct:.1}% / 约定 {quota_pct:.0}%，达个人限额 {usage_pct:.0}%）。{reset_hint}{alt_hint}",
+                entry.group_name
+            ),
+        };
+    }
+
+    PreInvocationGuardDecision::Allow
+}
+
 impl HubSyncRequest {
     /// Deterministic numeric fingerprint (ignoring `sent_at_ms`) for dirty-only sync deduplication.
     pub fn content_fingerprint(&self) -> u64 {
@@ -557,6 +946,41 @@ pub struct HubSyncAck {
     pub synced_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HubGuardPolicy {
+    #[serde(default)]
+    pub policy: String,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub lock_reason: String,
+    #[serde(default)]
+    pub block_gemini: bool,
+    #[serde(default)]
+    pub block_third_party: bool,
+    #[serde(default)]
+    pub gemini_share_of_pool_pct: f64,
+    #[serde(default)]
+    pub quota_gemini_pct: f64,
+    #[serde(default)]
+    pub gemini_quota_usage_pct: f64,
+    #[serde(default)]
+    pub third_party_share_of_pool_pct: f64,
+    #[serde(default)]
+    pub quota_third_party_pct: f64,
+    #[serde(default)]
+    pub third_party_quota_usage_pct: f64,
+    #[serde(default)]
+    pub gemini_reset_at_ms: Option<i64>,
+    #[serde(default)]
+    pub third_party_reset_at_ms: Option<i64>,
+    #[serde(default)]
+    pub is_admin_exempt: bool,
+    #[serde(default)]
+    pub evaluated_at_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubGroupSnapshot {
@@ -567,6 +991,8 @@ pub struct HubGroupSnapshot {
     pub group: HubGroupMeta,
     #[serde(default)]
     pub self_member: Option<HubMemberSnapshot>,
+    #[serde(default)]
+    pub guard_policy: Option<HubGuardPolicy>,
     #[serde(default)]
     pub shared_official_quota: Option<HubOfficialQuotaSummary>,
     #[serde(default)]
@@ -849,6 +1275,117 @@ mod tests {
         assert_eq!(buckets.len(), 2);
         assert!(buckets.iter().any(|b| b.pool == "gemini" && b.requests == 1));
         assert!(buckets.iter().any(|b| b.pool == "third_party" && b.requests == 1));
+    }
+
+    #[test]
+    fn family_guard_blocks_only_over_quota_pool_and_bypasses_personal_account() {
+        let now_ms = 1_797_480_000_000;
+        let conn = HubConnectionConfig {
+            id: "hub-1".to_string(),
+            server_url: "https://hub.example.com".to_string(),
+            deploy_hint: HubDeployHint::Cloudflare,
+            group_id: "grp_1".to_string(),
+            group_name: "家庭车队".to_string(),
+            pool_mode: HubPoolMode::SharedPool,
+            member_id: "mem_1".to_string(),
+            member_name: "Bob".to_string(),
+            bound_email: "bob@gmail.com".to_string(),
+            token: "aum_tok".to_string(),
+            enabled: true,
+            added_at_ms: now_ms,
+        };
+        let settings = HubSettings {
+            mode: HubRunMode::Connected,
+            preferred_deploy: HubDeployHint::Cloudflare,
+            connections: vec![conn],
+        };
+        let entry = HubGuardCacheEntry {
+            connection_id: "hub-1".to_string(),
+            group_name: "家庭车队".to_string(),
+            bound_email: "bob@gmail.com".to_string(),
+            pool_mode: HubPoolMode::SharedPool,
+            policy: HubGuardPolicy {
+                policy: "auto_lock".to_string(),
+                locked: false,
+                block_gemini: true,
+                block_third_party: false,
+                gemini_share_of_pool_pct: 32.0,
+                quota_gemini_pct: 20.0,
+                gemini_quota_usage_pct: 160.0,
+                ..Default::default()
+            },
+            updated_at_ms: now_ms,
+        };
+
+        // Gemini model blocked with protojson terminate payload
+        let gem = evaluate_pre_invocation_guard(
+            Some("gemini-4-neon"),
+            None,
+            Some("bob@gmail.com"),
+            &settings,
+            &[entry.clone()],
+            now_ms,
+        );
+        assert!(matches!(gem, PreInvocationGuardDecision::Block { .. }));
+        let out_json = gem.to_protojson_stdout();
+        assert!(out_json.contains("\"terminationBehavior\":\"terminate\""));
+        assert!(out_json.contains("Claude / 3P"));
+
+        // Switching to Claude/3P model is allowed independently!
+        let tp = evaluate_pre_invocation_guard(
+            Some("claude-sonnet-4-6-thinking"),
+            None,
+            Some("bob@gmail.com"),
+            &settings,
+            &[entry.clone()],
+            now_ms,
+        );
+        assert_eq!(tp, PreInvocationGuardDecision::Allow);
+
+        // Switching to personal non-family email bypasses guard completely!
+        let personal = evaluate_pre_invocation_guard(
+            Some("gemini-4-neon"),
+            None,
+            Some("bob-personal@gmail.com"),
+            &settings,
+            &[entry],
+            now_ms,
+        );
+        assert_eq!(personal, PreInvocationGuardDecision::Allow);
+    }
+
+    #[test]
+    fn guard_hook_installer_preserves_existing_hooks_and_uninstalls_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "aum-hooks-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let hooks_path = dir.join(".gemini").join("config").join("hooks.json");
+        std::fs::create_dir_all(hooks_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hooks_path,
+            r#"{"user-lint":{"PostToolUse":[{"matcher":"*","hooks":[{"command":"echo ok"}]}]}}"#,
+        )
+        .unwrap();
+
+        let installer = FamilyGuardHookInstaller::new(&dir, PathBuf::from("/usr/bin/aum"));
+        assert_eq!(installer.status(), FamilyGuardHookStatus::NotInstalled);
+        installer.install().unwrap();
+        assert_eq!(installer.status(), FamilyGuardHookStatus::Installed);
+
+        let after_install: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&hooks_path).unwrap()).unwrap();
+        assert!(after_install.get("user-lint").is_some());
+        assert!(after_install.get(FAMILY_GUARD_HOOK_KEY).is_some());
+
+        installer.uninstall().unwrap();
+        assert_eq!(installer.status(), FamilyGuardHookStatus::NotInstalled);
+        let after_uninstall: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&hooks_path).unwrap()).unwrap();
+        assert!(after_uninstall.get("user-lint").is_some());
+        assert!(after_uninstall.get(FAMILY_GUARD_HOOK_KEY).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn encode_b64url_for_test(bytes: &[u8]) -> String {

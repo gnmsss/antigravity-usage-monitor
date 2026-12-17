@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use usage_core::{
     AppPreferences, BridgeStatus, DashboardReport, EngineOptions, ExternalSourceRecord,
-    ExternalSourceStore, HubConnectionConfig, HubConnectionRuntimeState, HubDeployHint,
-    HubGroupSnapshot, HubRunMode, HubSettings, HubSettingsStore, LiveProcessInfo, MonitorSnapshot,
-    NotificationEvaluator, NotificationEvent, PreferencesStore, SessionDetailsBuildResult,
-    SilentSyncOutcome, StatusLineBridgeInstaller, UsageMonitorEngine, account_matches_bound_email,
-    build_hub_sync_request, default_cli_config_dir, discover_known_sources, parse_invite_code,
-    to_monitor_snapshot, validate_hub_server_url,
+    ExternalSourceStore, FamilyGuardHookInstaller, FamilyGuardHookStatus, HubConnectionConfig,
+    HubConnectionRuntimeState, HubDeployHint, HubGroupSnapshot, HubGuardCacheEntry,
+    HubGuardCacheStore, HubRunMode, HubSettings, HubSettingsStore, LiveProcessInfo,
+    MonitorSnapshot, NotificationEvaluator, NotificationEvent, PreferencesStore,
+    SessionDetailsBuildResult, SilentSyncOutcome, StatusLineBridgeInstaller, UsageMonitorEngine,
+    account_matches_bound_email, build_hub_sync_request, default_cli_config_dir,
+    discover_known_sources, parse_invite_code, to_monitor_snapshot, validate_hub_server_url,
 };
 use usage_core::fs_safe::fnv1a64;
 
@@ -32,6 +33,7 @@ pub enum WorkerMessage {
     HubStateUpdated {
         settings: HubSettings,
         states: Vec<HubConnectionRuntimeState>,
+        guard_hook_status: FamilyGuardHookStatus,
         status_message: Option<String>,
     },
 }
@@ -75,6 +77,8 @@ enum WorkerCommand {
     ToggleHubConnection { id: String, enabled: bool },
     RemoveHubConnection { id: String },
     SyncHubNow { connection_id: Option<String> },
+    InstallFamilyGuardHook,
+    UninstallFamilyGuardHook,
     HubSyncResult {
         connection_id: String,
         fingerprint: u64,
@@ -113,6 +117,8 @@ impl EngineWorker {
                 let mut prefs = initial_prefs;
                 let prefs_store = PreferencesStore::new(engine.paths.preferences_path.clone());
                 let mut hub_store = HubSettingsStore::new(engine.paths.hub_settings_path.clone());
+                let mut guard_store =
+                    HubGuardCacheStore::new(engine.paths.hub_guard_cache_path.clone());
                 let mut hub_settings = hub_store.load();
                 let mut hub_states: HashMap<String, HubConnectionRuntimeState> = HashMap::new();
                 let mut hub_sync_meta: HashMap<String, (u64, Instant)> = HashMap::new();
@@ -126,6 +132,8 @@ impl EngineWorker {
                 let app_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("antigravity-usage-monitor.exe"));
                 let cli_dir = default_cli_config_dir(&engine.paths.home_dir);
                 let bridge_installer = StatusLineBridgeInstaller::new(cli_dir.clone(), app_exe.clone());
+                let guard_installer =
+                    FamilyGuardHookInstaller::new(&engine.paths.home_dir, app_exe.clone());
 
                 let sync_running = Arc::new(AtomicBool::new(false));
                 let mut last_auto_sync_at: Option<Instant> = None;
@@ -196,6 +204,7 @@ impl EngineWorker {
 
                 let emit_hub_state = |hub_settings: &HubSettings,
                                       hub_states: &mut HashMap<String, HubConnectionRuntimeState>,
+                                      guard_installer: &FamilyGuardHookInstaller,
                                       last_hub_message: &Option<String>,
                                       update_tx: &async_channel::Sender<WorkerMessage>| {
                     let mut ordered = Vec::with_capacity(hub_settings.connections.len());
@@ -235,6 +244,7 @@ impl EngineWorker {
                     let _ = update_tx.send_blocking(WorkerMessage::HubStateUpdated {
                         settings: hub_settings.clone(),
                         states: ordered,
+                        guard_hook_status: guard_installer.status(),
                         status_message: last_hub_message.clone(),
                     });
                 };
@@ -382,7 +392,13 @@ impl EngineWorker {
                     &mut last_report_cache,
                     &update_tx,
                 );
-                emit_hub_state(&hub_settings, &mut hub_states, &last_hub_message, &update_tx);
+                emit_hub_state(
+                    &hub_settings,
+                    &mut hub_states,
+                    &guard_installer,
+                    &last_hub_message,
+                    &update_tx,
+                );
                 maybe_dispatch_hub_sync(
                     &hub_settings,
                     &mut hub_states,
@@ -727,6 +743,7 @@ impl EngineWorker {
                             emit_hub_state(
                                 &hub_settings,
                                 &mut hub_states,
+                                &guard_installer,
                                 &last_hub_message,
                                 &update_tx,
                             );
@@ -750,6 +767,7 @@ impl EngineWorker {
                             emit_hub_state(
                                 &hub_settings,
                                 &mut hub_states,
+                                &guard_installer,
                                 &last_hub_message,
                                 &update_tx,
                             );
@@ -764,6 +782,7 @@ impl EngineWorker {
                                     emit_hub_state(
                                         &hub_settings,
                                         &mut hub_states,
+                                        &guard_installer,
                                         &last_hub_message,
                                         &update_tx,
                                     );
@@ -794,6 +813,7 @@ impl EngineWorker {
                                     emit_hub_state(
                                         &hub_settings,
                                         &mut hub_states,
+                                        &guard_installer,
                                         &last_hub_message,
                                         &update_tx,
                                     );
@@ -812,6 +832,7 @@ impl EngineWorker {
                                 emit_hub_state(
                                     &hub_settings,
                                     &mut hub_states,
+                                    &guard_installer,
                                     &last_hub_message,
                                     &update_tx,
                                 );
@@ -865,6 +886,7 @@ impl EngineWorker {
                                 emit_hub_state(
                                     &hub_settings,
                                     &mut hub_states,
+                                    &guard_installer,
                                     &last_hub_message,
                                     &update_tx,
                                 );
@@ -878,6 +900,18 @@ impl EngineWorker {
                                 hub_settings.preferred_deploy = conn.deploy_hint;
                                 hub_settings.upsert_connection(conn.clone());
                                 let _ = hub_store.save(&hub_settings);
+                                if let Some(ref snap) = initial_snap {
+                                    if let Some(ref gp) = snap.guard_policy {
+                                        let _ = guard_store.upsert_entry(HubGuardCacheEntry {
+                                            connection_id: conn.id.clone(),
+                                            group_name: snap.group.name.clone(),
+                                            bound_email: conn.bound_email.clone(),
+                                            pool_mode: snap.group.mode,
+                                            policy: gp.clone(),
+                                            updated_at_ms: Utc::now().timestamp_millis(),
+                                        });
+                                    }
+                                }
                                 hub_states.insert(
                                     conn_id.clone(),
                                     HubConnectionRuntimeState {
@@ -903,6 +937,7 @@ impl EngineWorker {
                                 emit_hub_state(
                                     &hub_settings,
                                     &mut hub_states,
+                                    &guard_installer,
                                     &last_hub_message,
                                     &update_tx,
                                 );
@@ -923,6 +958,7 @@ impl EngineWorker {
                                 emit_hub_state(
                                     &hub_settings,
                                     &mut hub_states,
+                                    &guard_installer,
                                     &last_hub_message,
                                     &update_tx,
                                 );
@@ -948,6 +984,7 @@ impl EngineWorker {
                             emit_hub_state(
                                 &hub_settings,
                                 &mut hub_states,
+                                &guard_installer,
                                 &last_hub_message,
                                 &update_tx,
                             );
@@ -969,21 +1006,64 @@ impl EngineWorker {
                             if hub_settings.remove_connection(&id) {
                                 hub_states.remove(&id);
                                 hub_sync_meta.remove(&id);
+                                let _ = guard_store.remove_entry(&id);
                                 let _ = hub_store.save(&hub_settings);
                                 last_hub_message = Some("已退出并移除该群组连接".to_string());
                                 emit_hub_state(
                                     &hub_settings,
                                     &mut hub_states,
+                                    &guard_installer,
                                     &last_hub_message,
                                     &update_tx,
                                 );
                             }
+                        }
+                        Ok(WorkerCommand::InstallFamilyGuardHook) => {
+                            match guard_installer.install() {
+                                Ok(()) => {
+                                    last_hub_message = Some(
+                                        "已安装 0-Token 超额自动拦截钩子（~/.gemini/config/hooks.json）"
+                                            .to_string(),
+                                    );
+                                }
+                                Err(err) => {
+                                    last_hub_message = Some(format!("拦截钩子安装失败：{err}"));
+                                }
+                            }
+                            emit_hub_state(
+                                &hub_settings,
+                                &mut hub_states,
+                                &guard_installer,
+                                &last_hub_message,
+                                &update_tx,
+                            );
+                        }
+                        Ok(WorkerCommand::UninstallFamilyGuardHook) => {
+                            match guard_installer.uninstall() {
+                                Ok(()) => {
+                                    last_hub_message = Some(
+                                        "已安全移除 0-Token 拦截钩子（保留其他用户 Hook）"
+                                            .to_string(),
+                                    );
+                                }
+                                Err(err) => {
+                                    last_hub_message = Some(format!("拦截钩子移除失败：{err}"));
+                                }
+                            }
+                            emit_hub_state(
+                                &hub_settings,
+                                &mut hub_states,
+                                &guard_installer,
+                                &last_hub_message,
+                                &update_tx,
+                            );
                         }
                         Ok(WorkerCommand::SyncHubNow { connection_id }) => {
                             last_hub_message = Some("正在与私有 Hub 双向同步…".to_string());
                             emit_hub_state(
                                 &hub_settings,
                                 &mut hub_states,
+                                &guard_installer,
                                 &last_hub_message,
                                 &update_tx,
                             );
@@ -1022,6 +1102,20 @@ impl EngineWorker {
                                         conn.pool_mode = snap.group.mode;
                                         let _ = hub_store.save(&hub_settings);
                                     }
+                                    if let Some(ref gp) = snap.guard_policy {
+                                        let bound_email = hub_states
+                                            .get(&connection_id)
+                                            .map(|s| s.bound_email.clone())
+                                            .unwrap_or_default();
+                                        let _ = guard_store.upsert_entry(HubGuardCacheEntry {
+                                            connection_id: connection_id.clone(),
+                                            group_name: snap.group.name.clone(),
+                                            bound_email,
+                                            pool_mode: snap.group.mode,
+                                            policy: gp.clone(),
+                                            updated_at_ms: now_ms,
+                                        });
+                                    }
                                     if let Some(st) = hub_states.get_mut(&connection_id) {
                                         st.last_sync_at_ms = Some(now_ms);
                                         st.last_error = None;
@@ -1048,6 +1142,7 @@ impl EngineWorker {
                             emit_hub_state(
                                 &hub_settings,
                                 &mut hub_states,
+                                &guard_installer,
                                 &last_hub_message,
                                 &update_tx,
                             );
@@ -1206,6 +1301,14 @@ impl EngineWorker {
         let _ = self
             .cmd_tx
             .send(WorkerCommand::SyncHubNow { connection_id });
+    }
+
+    pub fn install_family_guard_hook(&self) {
+        let _ = self.cmd_tx.send(WorkerCommand::InstallFamilyGuardHook);
+    }
+
+    pub fn uninstall_family_guard_hook(&self) {
+        let _ = self.cmd_tx.send(WorkerCommand::UninstallFamilyGuardHook);
     }
 
     pub fn shutdown(&mut self) {

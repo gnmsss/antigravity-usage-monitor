@@ -183,12 +183,16 @@ function fmtAge(ms) {
   return Math.floor(sec / 86400) + ' 天前';
 }
 
-function renderGroupCard(snap, isAdmin) {
+function renderGroupCard(snap, isAdmin, meta = {}) {
   const g = snap.group;
   const isShared = g.mode === 'shared_pool';
   const modeBadge = isShared
     ? '<span class="badge accent">共享池 · 家庭拼车</span>'
     : '<span class="badge green">独立池 · 多账号/多设备</span>';
+  const policyLabels = { notify: '策略：仅提醒', manual_lock: '策略：手动锁定', auto_lock: '策略：超额自动拦截' };
+  const policyBadge = isShared
+    ? '<span class="badge">' + esc(policyLabels[g.overQuotaPolicy] || g.overQuotaPolicy) + '</span>'
+    : '';
 
   let quotaBanner = '';
   if (isShared && snap.sharedOfficialQuota?.hasSnapshot) {
@@ -253,9 +257,28 @@ function renderGroupCard(snap, isAdmin) {
       '</div>'
     : '';
 
+  const rulesSection = isAdmin
+    ? '<div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">' +
+        '<div class="row" style="margin-bottom:8px;">' +
+          (isShared
+            ? '<select id="grpPolicy_' + esc(g.id) + '">' +
+                '<option value="notify"' + (g.overQuotaPolicy === 'notify' ? ' selected' : '') + '>超额仅提醒（不拦截）</option>' +
+                '<option value="manual_lock"' + (g.overQuotaPolicy === 'manual_lock' ? ' selected' : '') + '>仅手动锁定</option>' +
+                '<option value="auto_lock"' + (g.overQuotaPolicy === 'auto_lock' ? ' selected' : '') + '>超额 0-Token 自动拦截（按池放行）</option>' +
+              '</select>'
+            : '') +
+          '<input id="grpWebhook_' + esc(g.id) + '" value="' + esc(meta.webhookUrl || '') + '" placeholder="Webhook URL（支持飞书 / 钉钉 / 企微 / Discord / telegram://token/chatId）" style="flex:1;min-width:240px;" />' +
+          '<button class="primary" onclick="saveGroupRules(\\'' + esc(g.id) + '\\',' + isShared + ')">保存规则</button>' +
+          '<button onclick="testWebhook(\\'' + esc(g.id) + '\\')">测试告警</button>' +
+          '<button onclick="loadAudit(\\'' + esc(g.id) + '\\')">审计日志</button>' +
+        '</div>' +
+        '<div id="auditBox_' + esc(g.id) + '" class="muted"></div>' +
+      '</div>'
+    : '';
+
   return '<div class="card">' +
     '<div class="row between">' +
-      '<div class="row"><strong style="font-size:16px;">' + esc(g.name) + '</strong>' + modeBadge + '</div>' +
+      '<div class="row"><strong style="font-size:16px;">' + esc(g.name) + '</strong>' + modeBadge + policyBadge + '</div>' +
       '<div class="row">' +
         '<span class="badge">今日 ' + fmtUsd(snap.totals.todayCostUsd) + ' · 7日 ' + fmtUsd(snap.totals.weekCostUsd) + '</span>' +
         '<span class="badge">' + snap.totals.memberCount + ' 成员 · ' + snap.totals.activeDevices + ' 设备</span>' +
@@ -267,6 +290,7 @@ function renderGroupCard(snap, isAdmin) {
     (rows || '<tr><td colspan="5" class="muted">暂无成员，请在下方添加并发送邀请码。</td></tr>') +
     '</tbody></table>' +
     addMemberForm +
+    rulesSection +
   '</div>';
 }
 
@@ -279,7 +303,7 @@ async function loadData() {
       root.innerHTML = '<div class="card muted">还没有群组，请在上方创建一个「共享池」或「独立池」群组。</div>';
       return;
     }
-    root.innerHTML = data.groups.map((g) => renderGroupCard(g.snapshot, true)).join('');
+    root.innerHTML = data.groups.map((g) => renderGroupCard(g.snapshot, true, { webhookUrl: g.webhookUrl })).join('');
   } else {
     const data = await api('/api/v1/member/me');
     document.getElementById('adminControls').classList.add('hidden');
@@ -324,6 +348,44 @@ async function deleteMember(memberId) {
   if (!confirm('确定移除该成员及其上报统计吗？')) return;
   await api('/api/v1/admin/members/' + memberId, { method: 'DELETE' });
   await loadData();
+}
+
+async function saveGroupRules(groupId, isShared) {
+  const webhookUrl = document.getElementById('grpWebhook_' + groupId).value.trim();
+  const payload = { webhookUrl };
+  if (isShared) {
+    payload.overQuotaPolicy = document.getElementById('grpPolicy_' + groupId).value;
+  }
+  await api('/api/v1/admin/groups/' + groupId, { method: 'PATCH', body: JSON.stringify(payload) });
+  alert('群组规则与 Webhook 已保存');
+  await loadData();
+}
+
+async function testWebhook(groupId) {
+  const webhookUrl = document.getElementById('grpWebhook_' + groupId).value.trim();
+  try {
+    await api('/api/v1/admin/groups/' + groupId + '/test-webhook', {
+      method: 'POST',
+      body: JSON.stringify({ webhookUrl }),
+    });
+    alert('测试告警已发送成功！');
+  } catch (e) {
+    alert('测试告警发送失败：' + e.message);
+  }
+}
+
+async function loadAudit(groupId) {
+  const box = document.getElementById('auditBox_' + groupId);
+  const res = await api('/api/v1/admin/groups/' + groupId + '/audit');
+  if (!res.events || !res.events.length) {
+    box.textContent = '暂无异常或审计事件记录。';
+    return;
+  }
+  box.innerHTML = res.events.slice(0, 15).map((ev) =>
+    '<div style="padding:4px 0;border-bottom:1px dashed var(--border);">' +
+    '<span class="badge">' + esc(ev.kind) + '</span> ' +
+    esc(ev.detail) + ' <span class="muted">(' + fmtAge(ev.createdAtMs) + ')</span></div>'
+  ).join('');
 }
 
 function showInvite(code) {

@@ -5,7 +5,7 @@
 本项目的所有重要变更都记录在本文件中。
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [0.8.0] - 2026-12-17
 
 ### 新增
 
@@ -18,6 +18,10 @@
     - **共享池模式（家庭组拼车）**：按 Gemini / 3P(Claude) 双池核算每位成员占比与约定份额、服务端高水位防删日志保护、切回非家庭组个人号自动暂停上报防混算。
     - **独立池模式（多账号 / 多设备）**：各自显示独立 5h/周官方余量，同一账号跨多台设备自动归并汇总。
   - 支持剪贴板一键粘贴邀请码（`aum-hub://join?d=...`）加入、手动配置 Cloudflare / VPS 地址与密钥、随时查看原始上报 JSON（验证绝不上传对话正文与凭据）、变更防抖 + 单次 POST 双向交换（局域网 NAS 自动绕过系统代理）、命令行 `--hub-join` / `--hub-sync-once`，并在主面板与全屏详情仪表盘实时展示群组概览。
+- **群组多渠道 Webhook 告警与官方 `PreInvocation` 0-Token 自动拦截钩子**
+  - `hub/` 新增多渠道 Webhook 推送（`hub/src/webhooks.mjs`），自动识别 **飞书 / 钉钉 / 企业微信 / Discord / Telegram（`telegram://<botToken>/<chatId>`）及通用 JSON**，强制 HTTPS 传输、内置 4 小时防轰炸去重与一键测试接口（`POST /api/v1/admin/groups/:id/test-webhook`），并在 Web 管理后台新增群组超额策略、Webhook 配置与审计日志面板。
+  - 桌面端新增可选 **0-Token `PreInvocation` 自动拦截钩子**（`--family-guard`），基于 Antigravity 官方 `~/.gemini/config/hooks.json` 规范在模型发起请求前直接拦截（零 Token 消耗）：Gemini 与 3P(Claude) 双池独立拦截、自动豁免管理员与已切出的个人账号、通过快速 `POST /api/v1/guard` 实现管理员解封下一条对话秒生效，且严格仅读取 `modelName` 绝不读取用户输入正文。
+  - 在 **设置中心 › 群组云同步** 提供一键可逆安装/卸载按钮，并在 `--uninstall-bridge` 时自动清理。
 
 ## [0.7.1] - 2026-12-17
 

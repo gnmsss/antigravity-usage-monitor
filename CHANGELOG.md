@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-17
 
 ### Added
 
@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     - **Shared Pool Mode**: aggregates family group usage into Gemini & 3P(Claude) pools, tracks per-member share % vs quota %, enforces monotonic high-watermark anti-deletion accounting, and auto-skips upload when switched to a non-bound personal account.
     - **Independent Pool Mode**: tracks independent 5h/weekly quotas across multiple accounts/devices and aggregates multi-device spend under each account.
   - Added one-click invite-code joining (`aum-hub://join?d=...`), manual Cloudflare/VPS URL + Token setup, local raw JSON privacy-audit viewer, single-POST bidirectional dirty-only sync (bypassing system proxy for localhost/LAN NAS), CLI subcommands (`--hub-join`, `--hub-sync-once`), and live Group Hub cards inside the main panel & fullscreen Dashboard.
+- **Group Hub Multi-Channel Webhook Alerts & 0-Token `PreInvocation` Auto-Lock Guard**
+  - Added multi-channel Webhook alerting in `hub/` (`hub/src/webhooks.mjs`) with automatic format detection for **Feishu / Lark, DingTalk, WeCom, Discord, Telegram (`telegram://<botToken>/<chatId>`), and Generic JSON**, HTTPS enforcement, 4-hour alert deduplication, one-click **Test Webhook** (`POST /api/v1/admin/groups/:id/test-webhook`), and an inline rules & audit-event panel in the Web Admin Dashboard.
+  - Added optional **0-Token `PreInvocation` Guard Hook** (`--family-guard`) backed by Antigravity's official `~/.gemini/config/hooks.json` `PreInvocation` contract: blocks over-quota or admin-locked shared-pool members *before* the model call is invoked (0 tokens spent), enforces Gemini vs 3P(Claude) dual-pool isolation, automatically exempts group admins and non-bound personal accounts, live-refreshes via `POST /api/v1/guard` so admin unlocks take effect on the very next prompt, and strictly reads only `modelName` (never conversation prompts).
+  - Added one-click reversible install/uninstall controls under **Settings › Group Sync** and automatic cleanup inside `--uninstall-bridge`.
 
 ## [0.7.1] - 2026-12-17
 

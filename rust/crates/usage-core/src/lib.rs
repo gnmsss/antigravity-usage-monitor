@@ -48,12 +48,15 @@ pub use formatting::{
     format_day_key, format_month_day, format_percent, format_period_date_time, format_relative_age,
 };
 pub use hub::{
+    FAMILY_GUARD_FLAG, FAMILY_GUARD_HOOK_KEY, FamilyGuardHookInstaller, FamilyGuardHookStatus,
     HubAuditSummary, HubBucketEntry, HubConnectionConfig, HubConnectionRuntimeState, HubDeployHint,
-    HubGroupMeta, HubGroupSnapshot, HubInvitePayload, HubMemberProbeResponse, HubMemberSnapshot,
-    HubOfficialQuotaSummary, HubPoolMode, HubProbeMember, HubRunMode, HubSettings,
-    HubSettingsStore, HubSyncAck, HubSyncRequest, HubTotalsSnapshot, account_matches_bound_email,
-    aggregate_hub_daily_buckets, build_hub_sync_request, parse_invite_code,
-    summarize_official_quota_for_hub, validate_hub_server_url,
+    HubGroupMeta, HubGroupSnapshot, HubGuardCacheEntry, HubGuardCacheStore, HubGuardPolicy,
+    HubInvitePayload, HubMemberProbeResponse, HubMemberSnapshot, HubOfficialQuotaSummary,
+    HubPoolMode, HubProbeMember, HubRunMode, HubSettings, HubSettingsStore, HubSyncAck,
+    HubSyncRequest, HubTotalsSnapshot, PreInvocationGuardDecision, account_matches_bound_email,
+    aggregate_hub_daily_buckets, build_hub_sync_request, evaluate_pre_invocation_guard,
+    extract_hook_model_name, parse_invite_code, summarize_official_quota_for_hub,
+    validate_hub_server_url,
 };
 pub use ledger::{CompactEntry, UsageLedger};
 pub use models::{

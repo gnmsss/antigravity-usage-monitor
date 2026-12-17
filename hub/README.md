@@ -51,3 +51,13 @@ AGY_HUB_ADMIN_KEY="$(openssl rand -hex 24)" node hub/src/server.mjs
 2. 打开 **Antigravity Usage Monitor** 桌面客户端 → **设置中心 › 群组同步**。
 3. 切到 **Cloudflare 免费层** 或 **VPS / NAS 自托管** 模式，点击 **「从剪贴板粘贴邀请码并加入」**（或手动粘贴地址 + Token 测试连接）。
 4. 随时可点击 **「查看最近上报 JSON」** 核对零隐私上报，或一键切回 **单机模式（零联网）**。
+
+---
+
+## 多渠道 Webhook 告警与 0-Token 自动拦截（可选）
+
+- **Webhook 告警**：在 Web 管理后台展开对应群组的 **「规则 / Webhook / 审计」** 面板，填写飞书、钉钉、企业微信、Discord、Telegram（`telegram://<botToken>/<chatId>`）或通用 HTTPS Webhook 地址，即可在成员超额、手动封禁/解封或检测到本地日志回退时自动推送（内置 4 小时防轰炸去重与一键测试按钮）。
+- **0-Token `PreInvocation` 自动拦截**：当共享池群组开启 `auto_lock`（超额自动拦截）或管理员手动锁定某位成员时，客户端可在 **设置中心 › 群组云同步** 一键安装官方 `~/.gemini/config/hooks.json` `PreInvocation` 钩子（`antigravity-usage-monitor --family-guard`）：
+  - 在模型实际调用前拦截超额请求（0 Token 消耗），Gemini 与 3P(Claude) 双池互不影响。
+  - 自动豁免群组管理员及切回非绑定个人账号的会话；管理员解封后通过 `/api/v1/guard` 下一条对话立即恢复。
+  - 严格仅解析 `modelName`，绝不读取用户输入正文；随时可一键可逆卸载。

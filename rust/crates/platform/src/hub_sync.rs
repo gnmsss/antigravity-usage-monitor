@@ -2,8 +2,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use usage_core::{
-    CURRENT_APP_VERSION, HubConnectionConfig, HubGroupSnapshot, HubMemberProbeResponse,
-    HubSyncRequest, normalize_version, sha256_hex, validate_hub_server_url,
+    CURRENT_APP_VERSION, HubConnectionConfig, HubGroupSnapshot, HubGuardPolicy,
+    HubMemberProbeResponse, HubSyncRequest, normalize_version, sha256_hex, validate_hub_server_url,
 };
 
 #[cfg(target_os = "windows")]
@@ -165,6 +165,39 @@ pub fn sync_hub_connection(
     let snapshot: HubGroupSnapshot =
         serde_json::from_str(&body).map_err(|e| format!("解析 Hub 群组快照失败：{e}"))?;
     Ok((snapshot, pretty_payload))
+}
+
+/// Fast live guard policy check (`POST /api/v1/guard`, 2.5s timeout) used by `--family-guard`
+/// so an admin unlock or quota adjustment takes effect immediately on the very next message.
+pub fn fetch_hub_guard_policy(conn: &HubConnectionConfig) -> Result<Option<HubGuardPolicy>, String> {
+    let clean_url = validate_hub_server_url(&conn.server_url)?;
+    let endpoint = format!("{clean_url}/api/v1/guard");
+    let agent = build_hub_http_agent(&clean_url, Duration::from_millis(2500))?;
+    let ua = format!(
+        "AntigravityUsageMonitor/{}",
+        normalize_version(CURRENT_APP_VERSION)
+    );
+    let resp = agent
+        .post(&endpoint)
+        .set("User-Agent", &ua)
+        .set("Content-Type", "application/json; charset=utf-8")
+        .set("Authorization", &format!("Bearer {}", conn.token.trim()))
+        .send_string("{}")
+        .map_err(extract_http_error)?;
+    let body = resp
+        .into_string()
+        .map_err(|e| format!("读取拦截策略失败：{e}"))?;
+    let val: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("解析拦截策略失败：{e}"))?;
+    let Some(gp) = val.get("guardPolicy") else {
+        return Ok(None);
+    };
+    if gp.is_null() {
+        return Ok(None);
+    }
+    serde_json::from_value::<HubGuardPolicy>(gp.clone())
+        .map(Some)
+        .map_err(|e| format!("解析拦截策略失败：{e}"))
 }
 
 /// Opens a validated Hub Web Dashboard URL (supports `https://` and local/LAN `http://`).

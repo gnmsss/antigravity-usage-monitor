@@ -4,9 +4,9 @@ use gpui::{
 };
 use usage_core::{
     AppPreferences, AppUpdateInfo, BridgeStatus, CURRENT_APP_VERSION, CurrencyCode,
-    ExternalSourceStatus, FloatingWidgetMode, HubConnectionRuntimeState, HubDeployHint,
-    HubPoolMode, HubRunMode, HubSettings, SectionDensity, ThemePreference, UpdatePhase,
-    extract_localized_release_notes, format_compact_tokens, format_relative_age,
+    ExternalSourceStatus, FamilyGuardHookStatus, FloatingWidgetMode, HubConnectionRuntimeState,
+    HubDeployHint, HubPoolMode, HubRunMode, HubSettings, SectionDensity, ThemePreference,
+    UpdatePhase, extract_localized_release_notes, format_compact_tokens, format_relative_age,
 };
 
 use crate::state::{
@@ -121,6 +121,7 @@ impl Render for SettingsWindowView {
         let is_update_dismissed = app.is_update_dismissed();
         let hub_settings = app.hub_settings.clone();
         let hub_states = app.hub_states.clone();
+        let hub_guard_hook_status = app.hub_guard_hook_status;
         let hub_status_message = app.hub_status_message.clone();
         let hub_audit_open_id = app.hub_audit_open_id.clone();
         let hub_manual_url = app.hub_manual_url.clone();
@@ -145,6 +146,7 @@ impl Render for SettingsWindowView {
                 &prefs,
                 &hub_settings,
                 &hub_states,
+                hub_guard_hook_status,
                 hub_status_message.as_deref(),
                 hub_audit_open_id.as_deref(),
                 &hub_manual_url,
@@ -1820,6 +1822,7 @@ impl SettingsWindowView {
         prefs: &AppPreferences,
         hub: &HubSettings,
         states: &[HubConnectionRuntimeState],
+        guard_hook_status: FamilyGuardHookStatus,
         status_message: Option<&str>,
         audit_open_id: Option<&str>,
         manual_url: &str,
@@ -2308,6 +2311,40 @@ impl SettingsWindowView {
             }
         }
 
+        let guard_installed = guard_hook_status == FamilyGuardHookStatus::Installed;
+        let st_guard_inst = self.state.clone();
+        let st_guard_uninst = self.state.clone();
+        let guard_card = section_card("超额 0-Token 自动拦截（官方 PreInvocation 钩子）").child(
+            setting_row(
+                if guard_installed {
+                    "已安装本地拦截钩子（~/.gemini/config/hooks.json）"
+                } else {
+                    "本地拦截钩子（可选 · 仅在共享池策略为 auto_lock 或管理员锁定时生效）"
+                },
+                "在发送模型请求前 0-Token 阻断超额池（Gemini 与 3P 双池独立放行，切回个人账号自动放行，绝不读取提示词正文）",
+                if guard_installed {
+                    action_pill(
+                        "hub-guard-uninst".into(),
+                        "安全移除钩子".into(),
+                        false,
+                        move |cx| {
+                            st_guard_uninst
+                                .update(cx, |s, cx| s.uninstall_family_guard_hook(cx));
+                        },
+                    )
+                } else {
+                    action_pill(
+                        "hub-guard-inst".into(),
+                        "一键安装拦截钩子".into(),
+                        true,
+                        move |cx| {
+                            st_guard_inst.update(cx, |s, cx| s.install_family_guard_hook(cx));
+                        },
+                    )
+                },
+            ),
+        );
+
         div()
             .flex()
             .flex_col()
@@ -2315,6 +2352,7 @@ impl SettingsWindowView {
             .child(mode_card)
             .child(join_card)
             .child(list_card)
+            .child(guard_card)
             .into_any_element()
     }
 }
