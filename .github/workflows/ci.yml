@@ -106,6 +106,34 @@ jobs:
         working-directory: hub
         run: node --test test/hub.test.mjs
 
+      - name: Smoke-test Group Hub Docker image & SQLite WAL container persistence
+        working-directory: hub
+        run: |
+          set -euo pipefail
+          DATA_DIR="$(mktemp -d)"
+          trap 'docker rm -f aum-hub-ci >/dev/null 2>&1 || true; sudo rm -rf "$DATA_DIR" || true' EXIT
+          docker build -t aum-hub:ci .
+          docker run -d --name aum-hub-ci -p 127.0.0.1:18787:8787 \
+            -e AGY_HUB_ADMIN_KEY=ci-docker-secret \
+            -e PUBLIC_BASE_URL=http://127.0.0.1:18787 \
+            -v "$DATA_DIR:/data" \
+            aum-hub:ci
+          for i in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:18787/api/v1/health; then echo ""; break; fi
+            sleep 0.5
+          done
+          GRP_ID="$(curl -sf -X POST http://127.0.0.1:18787/api/v1/admin/groups \
+            -H 'content-type: application/json' -H 'x-admin-key: ci-docker-secret' \
+            -d '{"name":"CI Docker Group","mode":"shared_pool"}' | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(d.id)')"
+          test -n "$GRP_ID"
+          docker restart aum-hub-ci
+          for i in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:18787/api/v1/health >/dev/null; then break; fi
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:18787/api/v1/admin/groups -H 'x-admin-key: ci-docker-secret' | grep -q "CI Docker Group"
+          echo "Docker container build + SQLite WAL restart persistence verified!"
+
   rust-desktop:
     name: Rust Desktop (${{ matrix.label }})
     strategy:

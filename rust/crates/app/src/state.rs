@@ -577,6 +577,12 @@ impl AppState {
     }
 
     pub fn toggle_hub_connection(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(conn) = self.hub_settings.connections.iter_mut().find(|c| c.id == id) {
+            conn.enabled = enabled;
+        }
+        if let Some(st) = self.hub_states.iter_mut().find(|s| s.connection_id == id) {
+            st.enabled = enabled;
+        }
         if let Some(ref worker) = self.worker {
             if let Ok(guard) = worker.lock() {
                 guard.toggle_hub_connection(id, enabled);

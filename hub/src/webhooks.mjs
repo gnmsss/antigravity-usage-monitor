@@ -42,8 +42,11 @@ export function buildWebhookRequest(webhookUrl, { event, title, text, groupId, g
     const slash = rest.indexOf('/');
     const botToken = rest.slice(0, slash);
     const chatId = rest.slice(slash + 1);
+    // Preserve ':' in real Telegram bot tokens (e.g. 123456789:ABCdef...) because
+    // api.telegram.org rejects '%3A' in the /bot<token>/ path segment with HTTP 404.
+    const safeToken = encodeURIComponent(botToken).replace(/%3A/gi, ':');
     return {
-      url: `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`,
+      url: `https://api.telegram.org/bot${safeToken}/sendMessage`,
       body: { chat_id: chatId, text: fullText },
     };
   }
@@ -105,8 +108,45 @@ export async function sendWebhookAlert(webhookUrl, payload) {
         body: JSON.stringify(reqSpec.body),
         signal: controller.signal,
       });
+      const rawText = await res.text().catch(() => '');
+      let parsed = null;
+      if (rawText) {
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {}
+      }
       if (!res.ok) {
-        return { sent: false, status: res.status, reason: `HTTP ${res.status}` };
+        const detail = parsed?.errmsg || parsed?.msg || parsed?.description || parsed?.message || '';
+        return {
+          sent: false,
+          status: res.status,
+          reason: detail ? `HTTP ${res.status}: ${detail}` : `HTTP ${res.status}`,
+        };
+      }
+      // Feishu (code != 0), DingTalk / WeCom (errcode != 0), and Telegram (ok === false)
+      // often return HTTP 200 with a JSON business error (e.g., keyword mismatch).
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.errcode === 'number' && parsed.errcode !== 0) {
+          return {
+            sent: false,
+            status: res.status,
+            reason: `errcode ${parsed.errcode}: ${parsed.errmsg || 'rejected'}`,
+          };
+        }
+        if (typeof parsed.code === 'number' && parsed.code !== 0) {
+          return {
+            sent: false,
+            status: res.status,
+            reason: `code ${parsed.code}: ${parsed.msg || 'rejected'}`,
+          };
+        }
+        if (parsed.ok === false) {
+          return {
+            sent: false,
+            status: res.status,
+            reason: parsed.description || 'webhook returned ok=false',
+          };
+        }
       }
       return { sent: true, status: res.status };
     } finally {
@@ -155,7 +195,7 @@ export async function maybeDispatchDeduplicatedWebhook(
     [
       groupId,
       memberId,
-      `webhook:${kind}`,
+      outcome.sent ? `webhook:${kind}` : `webhook_failed:${kind}`,
       outcome.sent ? `Webhook delivered (${outcome.status})` : `Webhook failed: ${outcome.reason}`,
       nowMs,
     ]

@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { createHubHttpServer, openSqliteHubDb } from '../src/server.mjs';
-import { buildWebhookRequest } from '../src/webhooks.mjs';
+import { buildWebhookRequest, sendWebhookAlert } from '../src/webhooks.mjs';
 import worker from '../src/worker.mjs';
 
 async function startTestHub(adminKey = 'test-admin-secret-12345') {
@@ -310,8 +310,8 @@ test('Phase 2: auto_lock dual-pool guardPolicy, admin exemption & deduplicated w
       'T\nB'
     );
     assert.equal(
-      buildWebhookRequest('telegram://bot123/chat456', { title: 'T', text: 'B' }).url,
-      'https://api.telegram.org/botbot123/sendMessage'
+      buildWebhookRequest('telegram://123456:ABC_def-789/-100999', { title: 'T', text: 'B' }).url,
+      'https://api.telegram.org/bot123456:ABC_def-789/sendMessage'
     );
 
     const adminHeaders = { 'x-admin-key': hub.adminKey };
@@ -606,5 +606,40 @@ test('Cloudflare Workers + strict D1 adapter & schema.sql/wrangler.jsonc compati
   } finally {
     await new Promise((resolve) => webhookServer.close(resolve));
     sqlite.close();
+  }
+});
+
+test('Webhook error detection: HTTP 200 platform errors (Feishu/DingTalk/Telegram) reported as failed', async () => {
+  let mode = 'dingtalk_err';
+  const mockSrv = http.createServer(async (req, res) => {
+    for await (const _ of req) {}
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (mode === 'dingtalk_err') res.end(JSON.stringify({ errcode: 310000, errmsg: 'keywords not in content' }));
+    else if (mode === 'feishu_err') res.end(JSON.stringify({ code: 19024, msg: 'Key Words Not Found' }));
+    else if (mode === 'tg_err') res.end(JSON.stringify({ ok: false, description: 'Bad Request: chat not found' }));
+    else res.end(JSON.stringify({ code: 0, msg: 'success' }));
+  });
+  await new Promise((r) => mockSrv.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${mockSrv.address().port}/hook`;
+  try {
+    const r1 = await sendWebhookAlert(url, { event: 'test', title: 'T', text: 'B' });
+    assert.equal(r1.sent, false);
+    assert.ok(r1.reason.includes('310000'));
+
+    mode = 'feishu_err';
+    const r2 = await sendWebhookAlert(url, { event: 'test', title: 'T', text: 'B' });
+    assert.equal(r2.sent, false);
+    assert.ok(r2.reason.includes('19024'));
+
+    mode = 'tg_err';
+    const r3 = await sendWebhookAlert(url, { event: 'test', title: 'T', text: 'B' });
+    assert.equal(r3.sent, false);
+    assert.ok(r3.reason.includes('chat not found'));
+
+    mode = 'ok';
+    const r4 = await sendWebhookAlert(url, { event: 'test', title: 'T', text: 'B' });
+    assert.equal(r4.sent, true);
+  } finally {
+    await new Promise((r) => mockSrv.close(r));
   }
 });
