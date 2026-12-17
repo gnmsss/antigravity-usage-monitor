@@ -249,6 +249,17 @@ impl EngineWorker {
                     });
                 };
 
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                enum HubSyncDispatchOutcome {
+                    Dispatched(usize),
+                    Standalone,
+                    NoReport,
+                    NoEnabledConnections,
+                    SkippedEmailMismatch,
+                    Busy,
+                    Debounced,
+                }
+
                 let maybe_dispatch_hub_sync = |hub_settings: &HubSettings,
                                                hub_states: &mut HashMap<String, HubConnectionRuntimeState>,
                                                hub_sync_meta: &HashMap<String, (u64, Instant)>,
@@ -257,12 +268,13 @@ impl EngineWorker {
                                                device_id: &str,
                                                force_target: Option<&str>,
                                                force_all: bool,
-                                               tx: &Sender<WorkerCommand>| {
+                                               tx: &Sender<WorkerCommand>|
+                 -> HubSyncDispatchOutcome {
                     if hub_settings.mode != HubRunMode::Connected {
-                        return;
+                        return HubSyncDispatchOutcome::Standalone;
                     }
                     let Some(report) = report else {
-                        return;
+                        return HubSyncDispatchOutcome::NoReport;
                     };
                     let now_ms = Utc::now().timestamp_millis();
                     let req = build_hub_sync_request(
@@ -275,6 +287,8 @@ impl EngineWorker {
                     let current_email = report.official_quota.email.as_deref();
 
                     let mut tasks: Vec<HubConnectionConfig> = Vec::new();
+                    let mut matched_enabled = 0usize;
+                    let mut skipped_mismatch = 0usize;
                     for conn in &hub_settings.connections {
                         if !conn.enabled {
                             continue;
@@ -284,11 +298,13 @@ impl EngineWorker {
                                 continue;
                             }
                         }
+                        matched_enabled += 1;
                         let email_ok = account_matches_bound_email(&conn.bound_email, current_email);
                         if let Some(st) = hub_states.get_mut(&conn.id) {
                             st.email_mismatch_paused = !email_ok;
                         }
                         if !email_ok {
+                            skipped_mismatch += 1;
                             continue;
                         }
                         let forced = force_all || force_target.is_some();
@@ -307,14 +323,21 @@ impl EngineWorker {
                     }
 
                     if tasks.is_empty() {
-                        return;
+                        if matched_enabled == 0 {
+                            return HubSyncDispatchOutcome::NoEnabledConnections;
+                        }
+                        if skipped_mismatch == matched_enabled {
+                            return HubSyncDispatchOutcome::SkippedEmailMismatch;
+                        }
+                        return HubSyncDispatchOutcome::Debounced;
                     }
                     if hub_sync_busy
                         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_err()
                     {
-                        return;
+                        return HubSyncDispatchOutcome::Busy;
                     }
+                    let task_count = tasks.len();
                     let busy_flag = Arc::clone(hub_sync_busy);
                     let tx_bg = tx.clone();
                     let _ = thread::Builder::new()
@@ -330,6 +353,7 @@ impl EngineWorker {
                             }
                             busy_flag.store(false, Ordering::SeqCst);
                         });
+                    HubSyncDispatchOutcome::Dispatched(task_count)
                 };
 
                 let emit_snapshot = |engine: &mut UsageMonitorEngine,
@@ -823,7 +847,7 @@ impl EngineWorker {
                         Ok(WorkerCommand::ConnectHubManual {
                             server_url,
                             token,
-                            deploy_hint,
+                            deploy_hint: _deploy_hint,
                             bound_email,
                         }) => match validate_hub_server_url(&server_url) {
                             Ok(clean_url) => {
@@ -864,7 +888,7 @@ impl EngineWorker {
                                             let conn = HubConnectionConfig {
                                                 id,
                                                 server_url: clean_url,
-                                                deploy_hint,
+                                                deploy_hint: probe.deploy_hint,
                                                 group_id: probe.group.id,
                                                 group_name: probe.group.name,
                                                 pool_mode: probe.group.mode,
@@ -932,16 +956,7 @@ impl EngineWorker {
                                         snapshot: initial_snap,
                                     },
                                 );
-                                last_hub_message =
-                                    Some(format!("已成功加入「{name}」（{mode_lbl}），正在同步…"));
-                                emit_hub_state(
-                                    &hub_settings,
-                                    &mut hub_states,
-                                    &guard_installer,
-                                    &last_hub_message,
-                                    &update_tx,
-                                );
-                                maybe_dispatch_hub_sync(
+                                let dispatch_outcome = maybe_dispatch_hub_sync(
                                     &hub_settings,
                                     &mut hub_states,
                                     &hub_sync_meta,
@@ -951,6 +966,39 @@ impl EngineWorker {
                                     Some(conn_id.as_str()),
                                     false,
                                     &cmd_tx_internal,
+                                );
+                                last_hub_message = Some(match dispatch_outcome {
+                                    HubSyncDispatchOutcome::Dispatched(_) => {
+                                        format!("已成功加入「{name}」（{mode_lbl}），正在同步…")
+                                    }
+                                    HubSyncDispatchOutcome::SkippedEmailMismatch => {
+                                        format!(
+                                            "已加入「{name}」（{mode_lbl}），当前登录账号非绑定邮箱，已自动暂停上报防混算"
+                                        )
+                                    }
+                                    HubSyncDispatchOutcome::Standalone => {
+                                        format!(
+                                            "已加入「{name}」（{mode_lbl}），切换至「云同步模式」后将自动同步"
+                                        )
+                                    }
+                                    HubSyncDispatchOutcome::NoReport => {
+                                        format!(
+                                            "已加入「{name}」（{mode_lbl}），等待本地账本扫描完成后自动同步"
+                                        )
+                                    }
+                                    HubSyncDispatchOutcome::Busy => {
+                                        format!(
+                                            "已加入「{name}」（{mode_lbl}），后台同步任务正在进行"
+                                        )
+                                    }
+                                    _ => format!("已成功加入「{name}」（{mode_lbl}）"),
+                                });
+                                emit_hub_state(
+                                    &hub_settings,
+                                    &mut hub_states,
+                                    &guard_installer,
+                                    &last_hub_message,
+                                    &update_tx,
                                 );
                             }
                             Err(err) => {
@@ -989,7 +1037,7 @@ impl EngineWorker {
                                 &update_tx,
                             );
                             if enabled {
-                                maybe_dispatch_hub_sync(
+                                let outcome = maybe_dispatch_hub_sync(
                                     &hub_settings,
                                     &mut hub_states,
                                     &hub_sync_meta,
@@ -1000,6 +1048,19 @@ impl EngineWorker {
                                     false,
                                     &cmd_tx_internal,
                                 );
+                                if outcome == HubSyncDispatchOutcome::SkippedEmailMismatch {
+                                    last_hub_message = Some(
+                                        "当前登录账号与绑定邮箱不一致，已自动暂停上报防混算"
+                                            .to_string(),
+                                    );
+                                    emit_hub_state(
+                                        &hub_settings,
+                                        &mut hub_states,
+                                        &guard_installer,
+                                        &last_hub_message,
+                                        &update_tx,
+                                    );
+                                }
                             }
                         }
                         Ok(WorkerCommand::RemoveHubConnection { id }) => {
@@ -1059,15 +1120,7 @@ impl EngineWorker {
                             );
                         }
                         Ok(WorkerCommand::SyncHubNow { connection_id }) => {
-                            last_hub_message = Some("正在与私有 Hub 双向同步…".to_string());
-                            emit_hub_state(
-                                &hub_settings,
-                                &mut hub_states,
-                                &guard_installer,
-                                &last_hub_message,
-                                &update_tx,
-                            );
-                            maybe_dispatch_hub_sync(
+                            let outcome = maybe_dispatch_hub_sync(
                                 &hub_settings,
                                 &mut hub_states,
                                 &hub_sync_meta,
@@ -1077,6 +1130,38 @@ impl EngineWorker {
                                 connection_id.as_deref(),
                                 connection_id.is_none(),
                                 &cmd_tx_internal,
+                            );
+                            last_hub_message = Some(match outcome {
+                                HubSyncDispatchOutcome::Dispatched(n) => {
+                                    format!("正在与 {n} 个私有 Hub 双向同步…")
+                                }
+                                HubSyncDispatchOutcome::Standalone => {
+                                    "当前处于单机纯本地模式，请先切换为「云同步模式」再同步"
+                                        .to_string()
+                                }
+                                HubSyncDispatchOutcome::NoReport => {
+                                    "本地账本尚未完成首次扫描，请稍后再试".to_string()
+                                }
+                                HubSyncDispatchOutcome::NoEnabledConnections => {
+                                    "没有处于启用状态的群组连接".to_string()
+                                }
+                                HubSyncDispatchOutcome::SkippedEmailMismatch => {
+                                    "当前登录账号与群组绑定邮箱不一致，已自动暂停上报防混算"
+                                        .to_string()
+                                }
+                                HubSyncDispatchOutcome::Busy => {
+                                    "后台同步任务正在进行中，请稍候…".to_string()
+                                }
+                                HubSyncDispatchOutcome::Debounced => {
+                                    "数据无变化，无需重复同步".to_string()
+                                }
+                            });
+                            emit_hub_state(
+                                &hub_settings,
+                                &mut hub_states,
+                                &guard_installer,
+                                &last_hub_message,
+                                &update_tx,
                             );
                         }
                         Ok(WorkerCommand::HubSyncResult {

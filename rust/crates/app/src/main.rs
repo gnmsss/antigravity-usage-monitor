@@ -110,8 +110,8 @@ fn main() {
             })
             .unwrap_or((None, None));
 
-        // If any active shared_pool entry is currently blocked or stale (> 2 min), do a fast
-        // 2.5s live refresh against `/api/v1/guard` so admin unlocks take effect immediately.
+        // If any active shared_pool entry is currently blocked or stale (> 15s), do a fast
+        // 2.5s live refresh against `/api/v1/guard` so admin locks & unlocks take effect quickly.
         let mut updated_any = false;
         for conn in hub_settings
             .connections
@@ -128,7 +128,7 @@ fn main() {
                     e.policy.locked
                         || e.policy.block_gemini
                         || e.policy.block_third_party
-                        || (now_ms - e.updated_at_ms > 120_000)
+                        || (now_ms - e.updated_at_ms > 15_000)
                 }
             };
             if needs_live {

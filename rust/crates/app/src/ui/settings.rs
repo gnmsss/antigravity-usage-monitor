@@ -127,6 +127,7 @@ impl Render for SettingsWindowView {
         let hub_manual_url = app.hub_manual_url.clone();
         let hub_manual_token = app.hub_manual_token.clone();
         let hub_manual_email = app.hub_manual_email.clone();
+        let hub_manual_expanded = app.hub_manual_expanded;
 
         let content: AnyElement = match tab {
             SettingsTab::MenuBar => self.render_menubar_tab(&prefs, &snapshot, cx),
@@ -152,6 +153,7 @@ impl Render for SettingsWindowView {
                 &hub_manual_url,
                 &hub_manual_token,
                 &hub_manual_email,
+                hub_manual_expanded,
             ),
             SettingsTab::General => self.render_general_tab(
                 &prefs,
@@ -1828,15 +1830,21 @@ impl SettingsWindowView {
         manual_url: &str,
         manual_token: &str,
         manual_email: &str,
+        manual_expanded: bool,
     ) -> AnyElement {
         let is_connected = hub.mode == HubRunMode::Connected;
         let is_cf = hub.preferred_deploy == HubDeployHint::Cloudflare;
+        let show_manual_rows = manual_expanded
+            || !manual_url.is_empty()
+            || !manual_token.is_empty()
+            || !manual_email.is_empty();
 
         let st_standalone = self.state.clone();
         let st_connected = self.state.clone();
         let st_dep_cf = self.state.clone();
         let st_dep_vps = self.state.clone();
         let st_invite = self.state.clone();
+        let st_toggle_manual = self.state.clone();
         let st_paste_url = self.state.clone();
         let st_clear_url = self.state.clone();
         let st_paste_tok = self.state.clone();
@@ -1953,11 +1961,14 @@ impl SettingsWindowView {
             manual_email.to_string()
         };
 
-        let join_card = section_card("接入群组（邀请码一键加入 / 手动配置）")
-            .child(setting_row(
-                "邀请码一键加入（推荐）",
-                "先复制看板生成的 aum-hub://join?d=... 邀请码，点右侧按钮自动识别地址、模式与密钥",
-                action_pill(
+        let mut join_card = section_card("接入群组（邀请码一键加入 / 手动配置）").child(setting_row(
+            "邀请码一键加入（推荐）",
+            "复制看板生成的 aum-hub://join?d=... 邀请码，点右侧按钮自动识别地址、模式与密钥",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(action_pill(
                     "hub-btn-join-clip".into(),
                     "粘贴邀请码并加入".into(),
                     true,
@@ -1968,106 +1979,123 @@ impl SettingsWindowView {
                             .unwrap_or_default();
                         st_invite.update(cx, |s, cx| s.join_hub_invite(clip, cx));
                     },
-                ),
-            ))
-            .child(setting_row(
-                "手动配置 · 服务端网址",
-                url_display,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(action_pill(
-                        "hub-paste-url".into(),
-                        "粘贴网址".into(),
-                        false,
-                        move |cx| {
-                            if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                                let clean = txt.trim().to_string();
-                                st_paste_url.update(cx, |s, cx| {
-                                    s.hub_settings.preferred_deploy =
-                                        HubDeployHint::from_url_hint(&clean);
-                                    s.hub_manual_url = clean;
-                                    cx.notify();
-                                });
-                            }
-                        },
-                    ))
-                    .when(!manual_url.is_empty(), |el| {
-                        el.child(action_pill(
-                            "hub-clear-url".into(),
-                            "清空".into(),
-                            false,
-                            move |cx| {
-                                st_clear_url.update(cx, |s, cx| {
-                                    s.hub_manual_url.clear();
-                                    cx.notify();
-                                });
-                            },
-                        ))
-                    })
-                    .into_any_element(),
-            ))
-            .child(setting_row(
-                "手动配置 · 成员 Token",
-                token_display,
-                action_pill(
-                    "hub-paste-token".into(),
-                    "粘贴 Token".into(),
-                    false,
-                    move |cx| {
-                        if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                            st_paste_tok.update(cx, |s, cx| {
-                                s.hub_manual_token = txt.trim().to_string();
-                                cx.notify();
-                            });
-                        }
+                ))
+                .child(action_pill(
+                    "hub-btn-toggle-manual".into(),
+                    if show_manual_rows {
+                        "收起手动配置 ▴".into()
+                    } else {
+                        "手动配置 ▾".into()
                     },
-                ),
-            ))
-            .child(setting_row(
-                "手动配置 · 绑定邮箱（可选）",
-                email_display,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(action_pill(
-                        "hub-paste-email".into(),
-                        "粘贴邮箱".into(),
+                    show_manual_rows,
+                    move |cx| {
+                        st_toggle_manual.update(cx, |s, cx| s.toggle_hub_manual_expanded(cx));
+                    },
+                ))
+                .into_any_element(),
+        ));
+
+        if show_manual_rows {
+            join_card = join_card
+                .child(setting_row(
+                    "手动配置 · 服务端网址",
+                    url_display,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(action_pill(
+                            "hub-paste-url".into(),
+                            "粘贴网址".into(),
+                            false,
+                            move |cx| {
+                                if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                                    let clean = txt.trim().to_string();
+                                    st_paste_url.update(cx, |s, cx| {
+                                        s.hub_settings.preferred_deploy =
+                                            HubDeployHint::from_url_hint(&clean);
+                                        s.hub_manual_url = clean;
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        ))
+                        .when(!manual_url.is_empty(), |el| {
+                            el.child(action_pill(
+                                "hub-clear-url".into(),
+                                "清空".into(),
+                                false,
+                                move |cx| {
+                                    st_clear_url.update(cx, |s, cx| {
+                                        s.hub_manual_url.clear();
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                        })
+                        .into_any_element(),
+                ))
+                .child(setting_row(
+                    "手动配置 · 成员 Token",
+                    token_display,
+                    action_pill(
+                        "hub-paste-token".into(),
+                        "粘贴 Token".into(),
                         false,
                         move |cx| {
                             if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                                st_paste_mail.update(cx, |s, cx| {
-                                    s.hub_manual_email = txt.trim().to_ascii_lowercase();
+                                st_paste_tok.update(cx, |s, cx| {
+                                    s.hub_manual_token = txt.trim().to_string();
                                     cx.notify();
                                 });
                             }
                         },
-                    ))
-                    .when(!manual_email.is_empty(), |el| {
-                        el.child(action_pill(
-                            "hub-clear-email".into(),
-                            "清空".into(),
+                    ),
+                ))
+                .child(setting_row(
+                    "手动配置 · 绑定邮箱（可选）",
+                    email_display,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(action_pill(
+                            "hub-paste-email".into(),
+                            "粘贴邮箱".into(),
                             false,
                             move |cx| {
-                                st_clear_mail.update(cx, |s, cx| {
-                                    s.hub_manual_email.clear();
-                                    cx.notify();
-                                });
+                                if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                                    st_paste_mail.update(cx, |s, cx| {
+                                        s.hub_manual_email = txt.trim().to_ascii_lowercase();
+                                        cx.notify();
+                                    });
+                                }
                             },
                         ))
-                    })
-                    .child(action_pill(
-                        "hub-btn-manual-connect".into(),
-                        "测试并接入".into(),
-                        !manual_url.is_empty() && !manual_token.is_empty(),
-                        move |cx| {
-                            st_connect.update(cx, |s, cx| s.connect_hub_manual(cx));
-                        },
-                    ))
-                    .into_any_element(),
-            ));
+                        .when(!manual_email.is_empty(), |el| {
+                            el.child(action_pill(
+                                "hub-clear-email".into(),
+                                "清空".into(),
+                                false,
+                                move |cx| {
+                                    st_clear_mail.update(cx, |s, cx| {
+                                        s.hub_manual_email.clear();
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                        })
+                        .child(action_pill(
+                            "hub-btn-manual-connect".into(),
+                            "测试并接入".into(),
+                            !manual_url.is_empty() && !manual_token.is_empty(),
+                            move |cx| {
+                                st_connect.update(cx, |s, cx| s.connect_hub_manual(cx));
+                            },
+                        ))
+                        .into_any_element(),
+                ));
+        }
 
         let mut list_card = section_card("已接入群组（支持共享池 + 独立池并存）");
         if states.is_empty() {
@@ -2345,15 +2373,13 @@ impl SettingsWindowView {
             ),
         );
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(mode_card)
-            .child(join_card)
-            .child(list_card)
-            .child(guard_card)
-            .into_any_element()
+        let mut col = div().flex().flex_col().gap(px(12.0)).child(mode_card);
+        if states.is_empty() {
+            col = col.child(join_card).child(list_card).child(guard_card);
+        } else {
+            col = col.child(list_card).child(guard_card).child(join_card);
+        }
+        col.into_any_element()
     }
 }
 
@@ -2543,7 +2569,6 @@ fn setting_row(
                     div()
                         .text_size(px(10.5))
                         .text_color(Palette::tertiary())
-                        .truncate()
                         .child(subtitle.into()),
                 ),
         )

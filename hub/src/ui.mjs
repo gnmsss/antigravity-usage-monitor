@@ -56,6 +56,13 @@ export function renderDashboardHtml({ runtime, version }) {
   th { color: var(--muted); font-size: 11.5px; font-weight: 600; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
   .invite-box { margin-top: 12px; padding: 12px; border-radius: 10px; background: var(--sub); border: 1px dashed var(--accent); word-break: break-all; }
+  .toast { margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; font-size: 13px; border: 1px solid var(--border); background: var(--sub); }
+  .toast.ok { border-color: color-mix(in srgb, var(--green) 55%, transparent); color: var(--green); }
+  .toast.err { border-color: color-mix(in srgb, var(--red) 55%, transparent); color: var(--red); }
+  .field-group { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+  .field-group input[type="number"] { width: 72px; min-width: 72px; padding: 7px 8px; }
+  .check-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; user-select: none; }
+  .check-label input[type="checkbox"] { min-width: auto; width: 15px; height: 15px; padding: 0; margin: 0; }
   .muted { color: var(--muted); font-size: 12px; }
   .hidden { display: none !important; }
 </style>
@@ -76,6 +83,8 @@ export function renderDashboardHtml({ runtime, version }) {
     </div>
   </header>
 
+  <div id="toastBox" class="toast hidden"></div>
+
   <div id="loginCard" class="card">
     <h2 style="margin:0 0 10px;font-size:15px;">访问你的私有看板</h2>
     <div class="row">
@@ -83,7 +92,7 @@ export function renderDashboardHtml({ runtime, version }) {
         <option value="admin">管理员密钥（AGY_HUB_ADMIN_KEY）</option>
         <option value="member">成员 Token（aum_...）</option>
       </select>
-      <input id="authSecret" type="password" placeholder="粘贴管理员密钥或成员 Token" style="flex:1;" />
+      <input id="authSecret" type="password" placeholder="粘贴管理员密钥或成员 Token" style="flex:1;" onkeydown="if(event.key==='Enter')login()" />
       <button class="primary" onclick="login()">进入看板</button>
     </div>
     <div id="loginErr" class="muted" style="color:var(--red);margin-top:8px;"></div>
@@ -247,11 +256,12 @@ function renderGroupCard(snap, isAdmin, meta = {}) {
 
   const addMemberForm = isAdmin
     ? '<div class="row" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">' +
-        '<input id="memName_' + esc(g.id) + '" placeholder="成员 / 账号名称" />' +
-        '<input id="memEmail_' + esc(g.id) + '" placeholder="绑定邮箱（可选，防切号混算）" />' +
+        '<input id="memName_' + esc(g.id) + '" placeholder="成员 / 账号名称" style="min-width:150px;flex:0 1 160px;" />' +
+        '<input id="memEmail_' + esc(g.id) + '" placeholder="绑定邮箱（可选，防切号混算）" style="min-width:225px;flex:1 1 225px;" />' +
         (isShared
-          ? '<input id="memQGem_' + esc(g.id) + '" type="number" min="0" max="100" value="20" style="width:110px;min-width:90px;" title="Gemini 份额%" />' +
-            '<input id="memQTp_' + esc(g.id) + '" type="number" min="0" max="100" value="20" style="width:110px;min-width:90px;" title="3P 份额%" />'
+          ? '<label class="field-group">Gemini%<input id="memQGem_' + esc(g.id) + '" type="number" min="0" max="100" value="20" /></label>' +
+            '<label class="field-group">3P%<input id="memQTp_' + esc(g.id) + '" type="number" min="0" max="100" value="20" /></label>' +
+            '<label class="check-label"><input id="memAdmin_' + esc(g.id) + '" type="checkbox" />管理员</label>'
           : '') +
         '<button class="primary" onclick="addMember(\\'' + esc(g.id) + '\\',' + isShared + ')">添加并生成邀请码</button>' +
       '</div>'
@@ -271,6 +281,7 @@ function renderGroupCard(snap, isAdmin, meta = {}) {
           '<button class="primary" onclick="saveGroupRules(\\'' + esc(g.id) + '\\',' + isShared + ')">保存规则</button>' +
           '<button onclick="testWebhook(\\'' + esc(g.id) + '\\')">测试告警</button>' +
           '<button onclick="loadAudit(\\'' + esc(g.id) + '\\')">审计日志</button>' +
+          '<button class="danger" onclick="deleteGroup(\\'' + esc(g.id) + '\\',\\'' + esc(g.name) + '\\')">删除群组</button>' +
         '</div>' +
         '<div id="auditBox_' + esc(g.id) + '" class="muted"></div>' +
       '</div>'
@@ -311,13 +322,39 @@ async function loadData() {
   }
 }
 
+let toastTimer = null;
+function showToast(msg, isError = false) {
+  const el = document.getElementById('toastBox');
+  if (!el) return;
+  el.textContent = msg;
+  el.className = 'toast ' + (isError ? 'err' : 'ok');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.classList.add('hidden'); }, 5000);
+}
+
 async function createGroup() {
   const name = document.getElementById('newGroupName').value.trim();
   const mode = document.getElementById('newGroupMode').value;
-  if (!name) return alert('请填写群组名称');
-  await api('/api/v1/admin/groups', { method: 'POST', body: JSON.stringify({ name, mode }) });
-  document.getElementById('newGroupName').value = '';
-  await loadData();
+  if (!name) return showToast('请填写群组名称', true);
+  try {
+    await api('/api/v1/admin/groups', { method: 'POST', body: JSON.stringify({ name, mode }) });
+    document.getElementById('newGroupName').value = '';
+    showToast('群组「' + name + '」已创建');
+    await loadData();
+  } catch (e) {
+    showToast('创建群组失败：' + e.message, true);
+  }
+}
+
+async function deleteGroup(groupId, groupName) {
+  if (!confirm('确定删除群组「' + groupName + '」及其下所有成员统计吗？此操作不可撤销。')) return;
+  try {
+    await api('/api/v1/admin/groups/' + groupId, { method: 'DELETE' });
+    showToast('已删除群组「' + groupName + '」');
+    await loadData();
+  } catch (e) {
+    showToast('删除群组失败：' + e.message, true);
+  }
 }
 
 async function addMember(groupId, isShared) {
@@ -325,29 +362,50 @@ async function addMember(groupId, isShared) {
   const boundEmail = document.getElementById('memEmail_' + groupId).value.trim();
   const quotaGeminiPct = isShared ? Number(document.getElementById('memQGem_' + groupId).value || 20) : 100;
   const quotaThirdPartyPct = isShared ? Number(document.getElementById('memQTp_' + groupId).value || 20) : 100;
-  if (!name) return alert('请填写成员名称');
-  const res = await api('/api/v1/admin/groups/' + groupId + '/members', {
-    method: 'POST',
-    body: JSON.stringify({ name, boundEmail, quotaGeminiPct, quotaThirdPartyPct }),
-  });
-  showInvite(res.inviteCode);
-  await loadData();
+  const isAdminFlag = isShared ? Boolean(document.getElementById('memAdmin_' + groupId)?.checked) : false;
+  if (!name) return showToast('请填写成员名称', true);
+  try {
+    const res = await api('/api/v1/admin/groups/' + groupId + '/members', {
+      method: 'POST',
+      body: JSON.stringify({ name, boundEmail, quotaGeminiPct, quotaThirdPartyPct, isAdmin: isAdminFlag }),
+    });
+    showInvite(res.inviteCode);
+    showToast('已添加成员「' + name + '」，邀请码已显示在上方');
+    await loadData();
+  } catch (e) {
+    showToast('添加成员失败：' + e.message, true);
+  }
 }
 
 async function rotateMember(memberId) {
-  const res = await api('/api/v1/admin/members/' + memberId + '/rotate-token', { method: 'POST' });
-  showInvite(res.inviteCode);
+  try {
+    const res = await api('/api/v1/admin/members/' + memberId + '/rotate-token', { method: 'POST' });
+    showInvite(res.inviteCode);
+    showToast('已重发邀请码，旧 Token 立即失效');
+  } catch (e) {
+    showToast('重发邀请码失败：' + e.message, true);
+  }
 }
 
 async function toggleLock(memberId, locked) {
-  await api('/api/v1/admin/members/' + memberId, { method: 'PATCH', body: JSON.stringify({ locked }) });
-  await loadData();
+  try {
+    await api('/api/v1/admin/members/' + memberId, { method: 'PATCH', body: JSON.stringify({ locked }) });
+    showToast(locked ? '已锁定该成员（0-Token 钩子将在 15 秒内生效）' : '已解锁该成员（下一条消息即时恢复放行）');
+    await loadData();
+  } catch (e) {
+    showToast('切换锁定状态失败：' + e.message, true);
+  }
 }
 
 async function deleteMember(memberId) {
   if (!confirm('确定移除该成员及其上报统计吗？')) return;
-  await api('/api/v1/admin/members/' + memberId, { method: 'DELETE' });
-  await loadData();
+  try {
+    await api('/api/v1/admin/members/' + memberId, { method: 'DELETE' });
+    showToast('已移除该成员');
+    await loadData();
+  } catch (e) {
+    showToast('移除成员失败：' + e.message, true);
+  }
 }
 
 async function saveGroupRules(groupId, isShared) {
@@ -356,9 +414,13 @@ async function saveGroupRules(groupId, isShared) {
   if (isShared) {
     payload.overQuotaPolicy = document.getElementById('grpPolicy_' + groupId).value;
   }
-  await api('/api/v1/admin/groups/' + groupId, { method: 'PATCH', body: JSON.stringify(payload) });
-  alert('群组规则与 Webhook 已保存');
-  await loadData();
+  try {
+    await api('/api/v1/admin/groups/' + groupId, { method: 'PATCH', body: JSON.stringify(payload) });
+    showToast('群组规则与 Webhook 已保存');
+    await loadData();
+  } catch (e) {
+    showToast('保存规则失败：' + e.message, true);
+  }
 }
 
 async function testWebhook(groupId) {
@@ -368,24 +430,28 @@ async function testWebhook(groupId) {
       method: 'POST',
       body: JSON.stringify({ webhookUrl }),
     });
-    alert('测试告警已发送成功！');
+    showToast('测试告警已发送成功！');
   } catch (e) {
-    alert('测试告警发送失败：' + e.message);
+    showToast('测试告警发送失败：' + e.message, true);
   }
 }
 
 async function loadAudit(groupId) {
   const box = document.getElementById('auditBox_' + groupId);
-  const res = await api('/api/v1/admin/groups/' + groupId + '/audit');
-  if (!res.events || !res.events.length) {
-    box.textContent = '暂无异常或审计事件记录。';
-    return;
+  try {
+    const res = await api('/api/v1/admin/groups/' + groupId + '/audit');
+    if (!res.events || !res.events.length) {
+      box.textContent = '暂无异常或审计事件记录。';
+      return;
+    }
+    box.innerHTML = res.events.slice(0, 15).map((ev) =>
+      '<div style="padding:4px 0;border-bottom:1px dashed var(--border);">' +
+      '<span class="badge">' + esc(ev.kind) + '</span> ' +
+      esc(ev.detail) + ' <span class="muted">(' + fmtAge(ev.createdAtMs) + ')</span></div>'
+    ).join('');
+  } catch (e) {
+    showToast('加载审计日志失败：' + e.message, true);
   }
-  box.innerHTML = res.events.slice(0, 15).map((ev) =>
-    '<div style="padding:4px 0;border-bottom:1px dashed var(--border);">' +
-    '<span class="badge">' + esc(ev.kind) + '</span> ' +
-    esc(ev.detail) + ' <span class="muted">(' + fmtAge(ev.createdAtMs) + ')</span></div>'
-  ).join('');
 }
 
 function showInvite(code) {
@@ -396,7 +462,26 @@ function showInvite(code) {
 
 async function copyInvite() {
   if (!lastInviteCode) return;
-  try { await navigator.clipboard.writeText(lastInviteCode); alert('已复制邀请码！'); } catch {}
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(lastInviteCode);
+      showToast('已复制邀请码到剪贴板！');
+      return;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = lastInviteCode;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast('已复制邀请码到剪贴板！');
+  } catch {
+    showToast('请手动选中上方邀请码复制', true);
+  }
 }
 
 loadSavedAuth();

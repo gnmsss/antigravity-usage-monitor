@@ -9,12 +9,19 @@ use gpui::{
 };
 use platform::{PanelAnchor, PlatformHost};
 use raw_window_handle::HasWindowHandle;
-use usage_core::{AppPreferences, FloatingWidgetMode, MonitorSnapshot, ThemePreference};
+use usage_core::{
+    AppPreferences, FamilyGuardHookStatus, FloatingWidgetMode, HubAuditSummary,
+    HubConnectionConfig, HubConnectionRuntimeState, HubDeployHint, HubGroupMeta, HubGroupSnapshot,
+    HubMemberSnapshot, HubOfficialQuotaSummary, HubPoolMode, HubRunMode, HubSettings,
+    HubTotalsSnapshot, MonitorSnapshot, ThemePreference,
+};
 
 use crate::state::AppState;
 use crate::ui::dashboard::{DASHBOARD_HEIGHT_DIP, DASHBOARD_WIDTH_DIP, DashboardWindowView};
 use crate::ui::floating_widget::{FloatingWidgetView, floating_window_size_dip};
-use crate::ui::panel::{MainPanelView, PANEL_HEIGHT_DIP, PANEL_WIDTH_DIP};
+use crate::ui::panel::{
+    MainPanelView, PANEL_HEIGHT_DIP, PANEL_HUB_HEIGHT_DIP, PANEL_WIDTH_DIP,
+};
 use crate::ui::settings::{SETTINGS_HEIGHT_DIP, SETTINGS_WIDTH_DIP, SettingsTab, SettingsWindowView};
 
 #[derive(Debug, Clone)]
@@ -317,6 +324,209 @@ pub fn run_screenshot_session(
                     failures.push(format!("{filename}: failed to open window"));
                 }
             }
+
+            // 2d. Group Hub views (Settings › GroupHub, Main Panel with Group Hub, Dashboard with Group Hub)
+            {
+                let (demo_hub_settings, demo_hub_states) = build_demo_hub_fixtures();
+                let _ = cx.update(|cx| {
+                    state_entity.update(cx, |s, cx| {
+                        s.hub_settings = demo_hub_settings;
+                        s.hub_states = demo_hub_states;
+                        s.hub_guard_hook_status = FamilyGuardHookStatus::Installed;
+                        s.hub_status_message = Some("已连接 2 个私有群组 · 最近同步 12 秒前".to_string());
+                        s.settings_tab = SettingsTab::GroupHub;
+                        cx.notify();
+                    });
+                });
+
+                // Settings › Group Hub
+                {
+                    let filename = format!("settings_hub_{suffix}.png");
+                    let path = config.out_dir.join(&filename);
+                    let st_view = state_entity.clone();
+                    let opts = WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: point(px(64.0), px(48.0)),
+                            size: size(px(SETTINGS_WIDTH_DIP), px(SETTINGS_HEIGHT_DIP)),
+                        })),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Antigravity Usage Monitor 设置中心 · 群组云同步".into()),
+                            appears_transparent: false,
+                            ..Default::default()
+                        }),
+                        focus: true,
+                        show: true,
+                        kind: WindowKind::Normal,
+                        is_movable: true,
+                        is_resizable: false,
+                        is_minimizable: false,
+                        window_background: WindowBackgroundAppearance::Opaque,
+                        app_id: Some("antigravity-usage-monitor.settings-hub".to_string()),
+                        ..Default::default()
+                    };
+                    if let Ok(handle) = cx
+                        .open_window(opts, move |window, cx| {
+                            cx.new(|cx| SettingsWindowView::new(st_view, window, cx))
+                        })
+                        .await
+                    {
+                        cx.background_executor().timer(settle_primary).await;
+                        let _ = cx.update(|cx| {
+                            let _ = handle.update(cx, |_, window, _| window.refresh());
+                        });
+                        cx.background_executor().timer(settle_after_refresh).await;
+                        let cap_res = cx.update(|cx| {
+                            handle.update(cx, |_, window, _| capture_gpui_window(window, &path))
+                        });
+                        match cap_res {
+                            Ok(Ok(())) => {
+                                println!("[screenshot] captured {filename}");
+                                captured.push((filename, format!("设置中心 · 群组云同步（{theme_zh}）")));
+                            }
+                            Ok(Err(err)) | Err(err) => {
+                                let msg = format!("{filename}: {err}");
+                                eprintln!("[screenshot] failed {msg}");
+                                failures.push(msg);
+                            }
+                        }
+                        let _ = cx.update(|cx| {
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        });
+                        cx.background_executor().timer(Duration::from_millis(80)).await;
+                    }
+                }
+
+                // Panel with Group Hub section
+                {
+                    let filename = format!("panel_hub_{suffix}.png");
+                    let path = config.out_dir.join(&filename);
+                    let work = platform::primary_work_area();
+                    let anchor = PanelAnchor::TrayPoint {
+                        x: (work.left + 460).min(work.right - 40),
+                        y: if cfg!(target_os = "macos") {
+                            work.top + 8
+                        } else {
+                            work.bottom - 16
+                        },
+                    };
+                    let st_view = state_entity.clone();
+                    let opts = WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: point(px(64.0), px(48.0)),
+                            size: size(px(PANEL_WIDTH_DIP), px(PANEL_HUB_HEIGHT_DIP)),
+                        })),
+                        titlebar: None,
+                        focus: true,
+                        show: true,
+                        kind: WindowKind::PopUp,
+                        is_movable: false,
+                        is_resizable: false,
+                        is_minimizable: false,
+                        window_background: WindowBackgroundAppearance::Opaque,
+                        app_id: Some("antigravity-usage-monitor.panel-hub".to_string()),
+                        ..Default::default()
+                    };
+                    if let Ok(handle) = cx
+                        .open_window(opts, move |window, cx| {
+                            cx.new(|cx| MainPanelView::new(st_view, anchor, window, cx))
+                        })
+                        .await
+                    {
+                        cx.background_executor().timer(settle_primary).await;
+                        let _ = cx.update(|cx| {
+                            let _ = handle.update(cx, |_, window, _| window.refresh());
+                        });
+                        cx.background_executor().timer(settle_after_refresh).await;
+                        let cap_res = cx.update(|cx| {
+                            handle.update(cx, |_, window, _| capture_gpui_window(window, &path))
+                        });
+                        match cap_res {
+                            Ok(Ok(())) => {
+                                println!("[screenshot] captured {filename}");
+                                captured.push((filename, format!("主概览弹窗 · 群组同步（{theme_zh}）")));
+                            }
+                            Ok(Err(err)) | Err(err) => {
+                                let msg = format!("{filename}: {err}");
+                                eprintln!("[screenshot] failed {msg}");
+                                failures.push(msg);
+                            }
+                        }
+                        let _ = cx.update(|cx| {
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        });
+                        cx.background_executor().timer(Duration::from_millis(80)).await;
+                    }
+                }
+
+                // Dashboard with Group Hub overview card
+                {
+                    let filename = format!("dashboard_hub_{suffix}.png");
+                    let path = config.out_dir.join(&filename);
+                    let st_view = state_entity.clone();
+                    let opts = WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: point(px(32.0), px(28.0)),
+                            size: size(px(DASHBOARD_WIDTH_DIP), px(DASHBOARD_HEIGHT_DIP)),
+                        })),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Antigravity Usage Monitor · 详情仪表盘（群组模式）".into()),
+                            appears_transparent: false,
+                            ..Default::default()
+                        }),
+                        focus: true,
+                        show: true,
+                        kind: WindowKind::Normal,
+                        is_movable: true,
+                        is_resizable: true,
+                        is_minimizable: true,
+                        window_background: WindowBackgroundAppearance::Opaque,
+                        app_id: Some("antigravity-usage-monitor.dashboard-hub".to_string()),
+                        ..Default::default()
+                    };
+                    if let Ok(handle) = cx
+                        .open_window(opts, move |window, cx| {
+                            cx.new(|cx| DashboardWindowView::new(st_view, window, cx))
+                        })
+                        .await
+                    {
+                        cx.background_executor().timer(settle_primary).await;
+                        let _ = cx.update(|cx| {
+                            let _ = handle.update(cx, |_, window, _| window.refresh());
+                        });
+                        cx.background_executor().timer(settle_after_refresh).await;
+                        let cap_res = cx.update(|cx| {
+                            handle.update(cx, |_, window, _| capture_gpui_window(window, &path))
+                        });
+                        match cap_res {
+                            Ok(Ok(())) => {
+                                println!("[screenshot] captured {filename}");
+                                captured.push((filename, format!("详情仪表盘 · 群组模式（{theme_zh}）")));
+                            }
+                            Ok(Err(err)) | Err(err) => {
+                                let msg = format!("{filename}: {err}");
+                                eprintln!("[screenshot] failed {msg}");
+                                failures.push(msg);
+                            }
+                        }
+                        let _ = cx.update(|cx| {
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        });
+                        cx.background_executor().timer(Duration::from_millis(80)).await;
+                    }
+                }
+
+                // Reset back to standalone for the next theme pass
+                let _ = cx.update(|cx| {
+                    state_entity.update(cx, |s, cx| {
+                        s.hub_settings = HubSettings::default();
+                        s.hub_states.clear();
+                        s.hub_guard_hook_status = FamilyGuardHookStatus::NotInstalled;
+                        s.hub_status_message = None;
+                        s.settings_tab = SettingsTab::MenuBar;
+                        cx.notify();
+                    });
+                });
+            }
         }
 
         // 3. Desktop Floating Widgets (Windows & Linux only; macOS intentionally has no floating widget).
@@ -420,6 +630,232 @@ pub fn run_screenshot_session(
         let _ = cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+fn build_demo_hub_fixtures() -> (HubSettings, Vec<HubConnectionRuntimeState>) {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let owner = HubMemberSnapshot {
+        id: "mem_owner".to_string(),
+        name: "车主张三".to_string(),
+        bound_email: "owner@family.demo".to_string(),
+        is_admin: true,
+        locked: false,
+        lock_reason: String::new(),
+        quota_gemini_pct: 40.0,
+        quota_third_party_pct: 40.0,
+        today_cost_usd: 10.5,
+        week_cost_usd: 38.4,
+        month_cost_usd: 112.0,
+        gemini_week_cost_usd: 22.0,
+        third_party_week_cost_usd: 16.4,
+        week_tokens: 4_850_000,
+        gemini_share_of_pool_pct: 27.2,
+        third_party_share_of_pool_pct: 32.2,
+        gemini_quota_usage_pct: 68.0,
+        third_party_quota_usage_pct: 80.5,
+        gemini_over_quota: false,
+        third_party_over_quota: false,
+        independent_quota: None,
+        device_count: 2,
+        last_sync_at_ms: now_ms - 12_000,
+    };
+    let bob = HubMemberSnapshot {
+        id: "mem_bob".to_string(),
+        name: "成员小明".to_string(),
+        bound_email: "xiaoming@family.demo".to_string(),
+        is_admin: false,
+        locked: false,
+        lock_reason: String::new(),
+        quota_gemini_pct: 20.0,
+        quota_third_party_pct: 20.0,
+        today_cost_usd: 9.7,
+        week_cost_usd: 29.1,
+        month_cost_usd: 81.2,
+        gemini_week_cost_usd: 24.5,
+        third_party_week_cost_usd: 4.6,
+        week_tokens: 3_620_000,
+        gemini_share_of_pool_pct: 34.8,
+        third_party_share_of_pool_pct: 11.8,
+        gemini_quota_usage_pct: 174.0,
+        third_party_quota_usage_pct: 59.0,
+        gemini_over_quota: true,
+        third_party_over_quota: false,
+        independent_quota: None,
+        device_count: 1,
+        last_sync_at_ms: now_ms - 45_000,
+    };
+
+    let shared_snap = HubGroupSnapshot {
+        ok: true,
+        hub_version: "0.8.0".to_string(),
+        group: HubGroupMeta {
+            id: "grp_fam".to_string(),
+            name: "家庭 6 人车队".to_string(),
+            mode: HubPoolMode::SharedPool,
+            over_quota_policy: "auto_lock".to_string(),
+            updated_at_ms: now_ms,
+        },
+        self_member: Some(owner.clone()),
+        guard_policy: None,
+        shared_official_quota: Some(HubOfficialQuotaSummary {
+            has_snapshot: true,
+            captured_at_ms: now_ms - 15_000,
+            plan_tier: "Google AI Ultra".to_string(),
+            gemini_5h_used_pct: Some(48.0),
+            gemini_5h_reset_at_ms: Some(now_ms + 7_200_000),
+            gemini_weekly_used_pct: Some(62.0),
+            gemini_weekly_reset_at_ms: Some(now_ms + 259_200_000),
+            third_party_5h_used_pct: Some(35.0),
+            third_party_5h_reset_at_ms: Some(now_ms + 7_200_000),
+            third_party_weekly_used_pct: Some(44.0),
+            third_party_weekly_reset_at_ms: Some(now_ms + 259_200_000),
+        }),
+        members: vec![owner, bob],
+        totals: HubTotalsSnapshot {
+            today_cost_usd: 20.2,
+            week_cost_usd: 67.5,
+            month_cost_usd: 193.2,
+            total_tokens_7d: 8_470_000,
+            active_devices: 3,
+            member_count: 2,
+        },
+        audit_summary: HubAuditSummary::default(),
+        sync_status: None,
+    };
+
+    let solo_member = HubMemberSnapshot {
+        id: "mem_work".to_string(),
+        name: "工作主力号".to_string(),
+        bound_email: "work@solo.demo".to_string(),
+        is_admin: true,
+        locked: false,
+        lock_reason: String::new(),
+        quota_gemini_pct: 100.0,
+        quota_third_party_pct: 100.0,
+        today_cost_usd: 4.9,
+        week_cost_usd: 18.6,
+        month_cost_usd: 54.0,
+        gemini_week_cost_usd: 12.1,
+        third_party_week_cost_usd: 6.5,
+        week_tokens: 2_100_000,
+        gemini_share_of_pool_pct: 0.0,
+        third_party_share_of_pool_pct: 0.0,
+        gemini_quota_usage_pct: 0.0,
+        third_party_quota_usage_pct: 0.0,
+        gemini_over_quota: false,
+        third_party_over_quota: false,
+        independent_quota: Some(HubOfficialQuotaSummary {
+            has_snapshot: true,
+            captured_at_ms: now_ms - 20_000,
+            plan_tier: "Google AI Pro".to_string(),
+            gemini_5h_used_pct: Some(26.0),
+            gemini_5h_reset_at_ms: None,
+            gemini_weekly_used_pct: Some(38.0),
+            gemini_weekly_reset_at_ms: None,
+            third_party_5h_used_pct: Some(12.0),
+            third_party_5h_reset_at_ms: None,
+            third_party_weekly_used_pct: Some(19.0),
+            third_party_weekly_reset_at_ms: None,
+        }),
+        device_count: 2,
+        last_sync_at_ms: now_ms - 25_000,
+    };
+
+    let indep_snap = HubGroupSnapshot {
+        ok: true,
+        hub_version: "0.8.0".to_string(),
+        group: HubGroupMeta {
+            id: "grp_indep".to_string(),
+            name: "我的多账号矩阵".to_string(),
+            mode: HubPoolMode::IndependentPool,
+            over_quota_policy: "notify".to_string(),
+            updated_at_ms: now_ms,
+        },
+        self_member: Some(solo_member.clone()),
+        guard_policy: None,
+        shared_official_quota: None,
+        members: vec![solo_member],
+        totals: HubTotalsSnapshot {
+            today_cost_usd: 4.9,
+            week_cost_usd: 18.6,
+            month_cost_usd: 54.0,
+            total_tokens_7d: 2_100_000,
+            active_devices: 2,
+            member_count: 1,
+        },
+        audit_summary: HubAuditSummary::default(),
+        sync_status: None,
+    };
+
+    let settings = HubSettings {
+        mode: HubRunMode::Connected,
+        preferred_deploy: HubDeployHint::Cloudflare,
+        connections: vec![
+            HubConnectionConfig {
+                id: "hub-demo-shared".to_string(),
+                server_url: "https://family-hub.demo.workers.dev".to_string(),
+                deploy_hint: HubDeployHint::Cloudflare,
+                group_id: "grp_fam".to_string(),
+                group_name: "家庭 6 人车队".to_string(),
+                pool_mode: HubPoolMode::SharedPool,
+                member_id: "mem_owner".to_string(),
+                member_name: "车主张三".to_string(),
+                bound_email: "owner@family.demo".to_string(),
+                token: "aum_demo_token_1".to_string(),
+                enabled: true,
+                added_at_ms: now_ms - 86_400_000,
+            },
+            HubConnectionConfig {
+                id: "hub-demo-indep".to_string(),
+                server_url: "http://192.168.1.10:8787".to_string(),
+                deploy_hint: HubDeployHint::Vps,
+                group_id: "grp_indep".to_string(),
+                group_name: "我的多账号矩阵".to_string(),
+                pool_mode: HubPoolMode::IndependentPool,
+                member_id: "mem_work".to_string(),
+                member_name: "工作主力号".to_string(),
+                bound_email: "work@solo.demo".to_string(),
+                token: "aum_demo_token_2".to_string(),
+                enabled: true,
+                added_at_ms: now_ms - 43_200_000,
+            },
+        ],
+    };
+
+    let states = vec![
+        HubConnectionRuntimeState {
+            connection_id: "hub-demo-shared".to_string(),
+            group_name: "家庭 6 人车队".to_string(),
+            server_url: "https://family-hub.demo.workers.dev".to_string(),
+            deploy_hint: HubDeployHint::Cloudflare,
+            pool_mode: HubPoolMode::SharedPool,
+            member_name: "车主张三".to_string(),
+            bound_email: "owner@family.demo".to_string(),
+            enabled: true,
+            last_sync_at_ms: Some(now_ms - 12_000),
+            last_error: None,
+            email_mismatch_paused: false,
+            last_payload_json: Some("{\n  \"schemaVersion\": 1,\n  \"deviceId\": \"dev_8f31a2\",\n  \"buckets\": [{\"dayKey\": \"2026-12-17\", \"pool\": \"gemini\", \"costUsd\": 6.4}]\n}".to_string()),
+            snapshot: Some(shared_snap),
+        },
+        HubConnectionRuntimeState {
+            connection_id: "hub-demo-indep".to_string(),
+            group_name: "我的多账号矩阵".to_string(),
+            server_url: "http://192.168.1.10:8787".to_string(),
+            deploy_hint: HubDeployHint::Vps,
+            pool_mode: HubPoolMode::IndependentPool,
+            member_name: "工作主力号".to_string(),
+            bound_email: "work@solo.demo".to_string(),
+            enabled: true,
+            last_sync_at_ms: Some(now_ms - 25_000),
+            last_error: None,
+            email_mismatch_paused: false,
+            last_payload_json: None,
+            snapshot: Some(indep_snap),
+        },
+    ];
+
+    (settings, states)
 }
 
 /// Captures a live GPUI window into a PNG file via native OS window capture:

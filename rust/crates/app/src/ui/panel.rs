@@ -21,6 +21,7 @@ use crate::ui::star_icon::{four_point_star, sparkline_canvas, speed_dot_chart_ca
 
 pub const PANEL_WIDTH_DIP: f32 = 356.0;
 pub const PANEL_HEIGHT_DIP: f32 = 680.0;
+pub const PANEL_HUB_HEIGHT_DIP: f32 = 840.0;
 pub const PANEL_EXPANDED_HEIGHT_DIP: f32 = 848.0;
 
 pub struct MainPanelView {
@@ -43,11 +44,7 @@ impl MainPanelView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        let initial_h = if state.read(cx).is_processes_expanded() {
-            PANEL_EXPANDED_HEIGHT_DIP
-        } else {
-            PANEL_HEIGHT_DIP
-        };
+        let initial_h = state.read(cx).preferred_panel_height_dip();
         let _ = position_and_configure_panel_window(window, anchor, initial_h);
 
         let state_sub = cx.observe(&state, |_, _, cx| {
@@ -90,11 +87,7 @@ impl MainPanelView {
     }
 
     pub fn apply_post_open_activation(&self, window: &Window, cx: &Context<Self>) -> Option<isize> {
-        let h = if self.state.read(cx).is_processes_expanded() {
-            PANEL_EXPANDED_HEIGHT_DIP
-        } else {
-            PANEL_HEIGHT_DIP
-        };
+        let h = self.state.read(cx).preferred_panel_height_dip();
         position_and_configure_panel_window(window, self.anchor, h)
     }
 
@@ -255,6 +248,20 @@ impl Render for MainPanelView {
             need_divider = true;
         }
 
+        if hub_connected {
+            let active_groups: Vec<&HubConnectionRuntimeState> = hub_states
+                .iter()
+                .filter(|st| st.enabled && st.snapshot.is_some())
+                .collect();
+            if !active_groups.is_empty() {
+                if need_divider {
+                    body = body.child(hairline());
+                }
+                body = body.child(self.render_hub_section(&active_groups, &prefs, cx));
+                need_divider = true;
+            }
+        }
+
         if prefs.show_output_speed && prefs.speed_density != SectionDensity::Hidden {
             if need_divider {
                 body = body.child(hairline());
@@ -284,20 +291,6 @@ impl Render for MainPanelView {
                 &prefs,
                 cx,
             ));
-            need_divider = true;
-        }
-
-        if hub_connected {
-            let active_groups: Vec<&HubConnectionRuntimeState> = hub_states
-                .iter()
-                .filter(|st| st.enabled && st.snapshot.is_some())
-                .collect();
-            if !active_groups.is_empty() {
-                if need_divider {
-                    body = body.child(hairline());
-                }
-                body = body.child(self.render_hub_section(&active_groups, &prefs, cx));
-            }
         }
 
         div()
@@ -635,13 +628,10 @@ impl MainPanelView {
             .cursor_pointer()
             .hover(|s| s.bg(Palette::hover_surface()))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                let now_expanded =
-                    state_entity.update(cx, |s, cx| s.toggle_processes_expanded(cx));
-                let new_h = if now_expanded {
-                    PANEL_EXPANDED_HEIGHT_DIP
-                } else {
-                    PANEL_HEIGHT_DIP
-                };
+                let new_h = state_entity.update(cx, |s, cx| {
+                    let _ = s.toggle_processes_expanded(cx);
+                    s.preferred_panel_height_dip()
+                });
                 window.resize(gpui::size(px(PANEL_WIDTH_DIP), px(new_h)));
                 adjust_panel_height_on_toggle(window, PANEL_WIDTH_DIP, new_h);
             })
@@ -1859,6 +1849,57 @@ impl MainPanelView {
                 HubPoolMode::SharedPool => "共享池",
                 HubPoolMode::IndependentPool => "独立池",
             };
+            let self_locked = snap.self_member.as_ref().is_some_and(|m| m.locked);
+            let self_over = snap
+                .self_member
+                .as_ref()
+                .is_some_and(|m| m.gemini_over_quota || m.third_party_over_quota);
+            let mut title_row = div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Palette::text())
+                        .child(snap.group.name.clone()),
+                )
+                .child(
+                    div()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(Palette::accent_pill_bg())
+                        .text_size(px(9.0))
+                        .text_color(Palette::accent_pill_text())
+                        .child(mode_tag),
+                );
+            if self_locked {
+                title_row = title_row.child(
+                    div()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(hex(0xE5584F, 0.22))
+                        .text_size(px(9.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Palette::critical())
+                        .child("已锁定"),
+                );
+            } else if self_over {
+                title_row = title_row.child(
+                    div()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(hex(0xE5584F, 0.22))
+                        .text_size(px(9.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Palette::critical())
+                        .child("超额"),
+                );
+            }
             let mut card = div()
                 .p(px(9.0))
                 .rounded(px(8.0))
@@ -1873,29 +1914,7 @@ impl MainPanelView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(Palette::text())
-                                        .child(snap.group.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(5.0))
-                                        .py(px(1.0))
-                                        .rounded(px(4.0))
-                                        .bg(Palette::accent_pill_bg())
-                                        .text_size(px(9.0))
-                                        .text_color(Palette::accent_pill_text())
-                                        .child(mode_tag),
-                                ),
-                        )
+                        .child(title_row)
                         .child(
                             div()
                                 .text_size(px(10.5))

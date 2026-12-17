@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { createHubHttpServer, openSqliteHubDb } from '../src/server.mjs';
 import { buildWebhookRequest } from '../src/webhooks.mjs';
+import worker from '../src/worker.mjs';
 
 async function startTestHub(adminKey = 'test-admin-secret-12345') {
   const db = openSqliteHubDb(':memory:');
@@ -427,5 +432,179 @@ test('Phase 2: auto_lock dual-pool guardPolicy, admin exemption & deduplicated w
   } finally {
     await hub.close();
     await new Promise((resolve) => webhookServer.close(resolve));
+  }
+});
+
+test('Cloudflare Workers + strict D1 adapter & schema.sql/wrangler.jsonc compatibility', async () => {
+  const hubRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const wranglerRaw = fs.readFileSync(path.join(hubRoot, 'wrangler.jsonc'), 'utf8');
+  const wranglerObj = JSON.parse(wranglerRaw);
+  assert.equal(wranglerObj.main, 'src/worker.mjs');
+  assert.equal(wranglerObj.d1_databases?.[0]?.binding, 'DB');
+
+  const schemaSql = fs.readFileSync(path.join(hubRoot, 'schema.sql'), 'utf8');
+  assert.ok(
+    !/\bPRAGMA\b/i.test(schemaSql),
+    'schema.sql must not contain PRAGMA statements for Cloudflare D1 compatibility'
+  );
+
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec('PRAGMA foreign_keys = ON;');
+  const statements = schemaSql
+    .split(/;\s*(?:\r?\n|$)/)
+    .map((s) => s.trim())
+    .filter((s) => s && !s.split('\n').every((l) => !l.trim() || l.trim().startsWith('--')));
+  for (const stmtSql of statements) {
+    sqlite.exec(stmtSql + ';');
+  }
+
+  function validateD1Params(params, sql) {
+    for (let i = 0; i < params.length; i++) {
+      const v = params[i];
+      if (v === undefined) {
+        throw new Error(`D1_TYPE_ERROR: undefined bind param #${i} in SQL: ${sql}`);
+      }
+      if (typeof v === 'boolean') {
+        throw new Error(`D1_TYPE_ERROR: boolean bind param #${i} in SQL: ${sql}`);
+      }
+      if (typeof v === 'number' && !Number.isFinite(v)) {
+        throw new Error(`D1_TYPE_ERROR: non-finite number bind param #${i} in SQL: ${sql}`);
+      }
+      if (v !== null && typeof v !== 'string' && typeof v !== 'number' && !(v instanceof Uint8Array)) {
+        throw new Error(`D1_TYPE_ERROR: unsupported ${typeof v} bind param #${i} in SQL: ${sql}`);
+      }
+    }
+  }
+
+  const d1 = {
+    prepare(sql) {
+      const makeBound = (params) => ({
+        bind(...more) {
+          validateD1Params(more, sql);
+          return makeBound(more);
+        },
+        async first() {
+          return sqlite.prepare(sql).get(...params) ?? null;
+        },
+        async all() {
+          return { results: sqlite.prepare(sql).all(...params), success: true, meta: { duration: 1 } };
+        },
+        async run() {
+          const info = sqlite.prepare(sql).run(...params);
+          return { success: true, meta: { changes: info.changes ?? 0 } };
+        },
+      });
+      return makeBound([]);
+    },
+  };
+
+  const ADMIN_KEY = 'cf-d1-test-admin-secret';
+  const env = { DB: d1, AGY_HUB_ADMIN_KEY: ADMIN_KEY, PUBLIC_BASE_URL: 'https://test-hub.example.workers.dev' };
+  const waitUntilPromises = [];
+  const ctx = {
+    waitUntil(p) {
+      waitUntilPromises.push(Promise.resolve(p));
+    },
+  };
+
+  async function callWorker(method, reqPath, { body, headers = {} } = {}) {
+    const req = new Request(`https://test-hub.example.workers.dev${reqPath}`, {
+      method,
+      headers: { 'content-type': 'application/json', ...headers },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const res = await worker.fetch(req, env, ctx);
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {}
+    return { status: res.status, text, json };
+  }
+
+  const receivedWebhooks = [];
+  const webhookServer = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    receivedWebhooks.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise((resolve) => webhookServer.listen(0, '127.0.0.1', resolve));
+  const whUrl = `http://127.0.0.1:${webhookServer.address().port}/hook`;
+
+  try {
+    const noDbRes = await worker.fetch(new Request('https://test-hub.example.workers.dev/api/v1/health'), {}, ctx);
+    assert.equal(noDbRes.status, 500);
+
+    const health = await callWorker('GET', '/api/v1/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.json.runtime, 'cloudflare-d1');
+    assert.equal(health.json.deployHint, 'cloudflare');
+
+    const html = await callWorker('GET', '/');
+    assert.equal(html.status, 200);
+    assert.ok(html.text.includes('Cloudflare Workers + D1'));
+
+    const grp = await callWorker('POST', '/api/v1/admin/groups', {
+      headers: { 'x-admin-key': ADMIN_KEY },
+      body: { name: 'CF 家庭组', mode: 'shared_pool', overQuotaPolicy: 'auto_lock', webhookUrl: whUrl },
+    });
+    assert.equal(grp.status, 201);
+    const groupId = grp.json.id;
+
+    const owner = await callWorker('POST', `/api/v1/admin/groups/${groupId}/members`, {
+      headers: { 'x-admin-key': ADMIN_KEY },
+      body: { name: 'Owner', boundEmail: 'owner@fam.test', quotaGeminiPct: 60, quotaThirdPartyPct: 60, isAdmin: true },
+    });
+    const bob = await callWorker('POST', `/api/v1/admin/groups/${groupId}/members`, {
+      headers: { 'x-admin-key': ADMIN_KEY },
+      body: { name: 'Bob', boundEmail: 'bob@fam.test', quotaGeminiPct: 20, quotaThirdPartyPct: 20 },
+    });
+    assert.equal(owner.status, 201);
+    assert.equal(bob.status, 201);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const s1 = await callWorker('POST', '/api/v1/sync', {
+      headers: { authorization: `Bearer ${owner.json.token}` },
+      body: {
+        deviceId: 'dev_owner',
+        accountEmail: 'owner@fam.test',
+        buckets: [{ dayKey: today, pool: 'gemini', inputTokens: 10000, outputTokens: 2000, costUsd: 5.0, requests: 10 }],
+        officialQuota: { hasSnapshot: true, gemini5hUsedPct: 40, geminiWeeklyUsedPct: 60 },
+      },
+    });
+    assert.equal(s1.status, 200);
+    assert.equal(s1.json.guardPolicy.blockGemini, false);
+
+    const s2 = await callWorker('POST', '/api/v1/sync', {
+      headers: { authorization: `Bearer ${bob.json.token}` },
+      body: {
+        deviceId: 'dev_bob',
+        accountEmail: 'bob@fam.test',
+        buckets: [{ dayKey: today, pool: 'gemini', inputTokens: 10000, outputTokens: 2000, costUsd: 5.0, requests: 10 }],
+        officialQuota: { hasSnapshot: false },
+      },
+    });
+    assert.equal(s2.status, 200);
+    assert.equal(s2.json.guardPolicy.blockGemini, true);
+    assert.equal(s2.json.guardPolicy.blockThirdParty, false);
+    assert.equal(receivedWebhooks.length, 1);
+
+    const g1 = await callWorker('POST', '/api/v1/guard', {
+      headers: { authorization: `Bearer ${bob.json.token}` },
+      body: {},
+    });
+    assert.equal(g1.status, 200);
+    assert.equal(g1.json.guardPolicy.blockGemini, true);
+
+    const delG = await callWorker('DELETE', `/api/v1/admin/groups/${groupId}`, {
+      headers: { 'x-admin-key': ADMIN_KEY },
+    });
+    assert.equal(delG.status, 200);
+    await Promise.all(waitUntilPromises);
+  } finally {
+    await new Promise((resolve) => webhookServer.close(resolve));
+    sqlite.close();
   }
 });

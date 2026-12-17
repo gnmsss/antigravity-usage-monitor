@@ -17,7 +17,10 @@ use usage_core::{
 
 use crate::ui::dashboard::{DASHBOARD_HEIGHT_DIP, DASHBOARD_WIDTH_DIP, DashboardWindowView};
 use crate::ui::floating_widget::{FloatingWidgetView, floating_window_size_dip};
-use crate::ui::panel::{MainPanelView, PANEL_EXPANDED_HEIGHT_DIP, PANEL_HEIGHT_DIP, PANEL_WIDTH_DIP};
+use crate::ui::panel::{
+    MainPanelView, PANEL_EXPANDED_HEIGHT_DIP, PANEL_HEIGHT_DIP, PANEL_HUB_HEIGHT_DIP,
+    PANEL_WIDTH_DIP,
+};
 use crate::ui::settings::{SETTINGS_HEIGHT_DIP, SETTINGS_WIDTH_DIP, SettingsTab, SettingsWindowView};
 use crate::worker::{EngineWorker, WorkerMessage, WorkerUpdate};
 
@@ -67,6 +70,7 @@ pub struct AppState {
     pub hub_manual_url: String,
     pub hub_manual_token: String,
     pub hub_manual_email: String,
+    pub hub_manual_expanded: bool,
 }
 
 impl AppState {
@@ -121,6 +125,7 @@ impl AppState {
             hub_manual_url: String::new(),
             hub_manual_token: String::new(),
             hub_manual_email: String::new(),
+            hub_manual_expanded: false,
         }
     }
 
@@ -168,8 +173,15 @@ impl AppState {
                 guard_hook_status,
                 status_message,
             } => {
+                let prev_len = self.hub_states.len();
                 self.hub_settings = settings;
                 self.hub_states = states;
+                if self.hub_states.len() > prev_len {
+                    self.hub_manual_url.clear();
+                    self.hub_manual_token.clear();
+                    self.hub_manual_email.clear();
+                    self.hub_manual_expanded = false;
+                }
                 self.hub_guard_hook_status = guard_hook_status;
                 self.hub_status_message = status_message;
                 cx.notify();
@@ -475,6 +487,29 @@ impl AppState {
         let _ = platform::updater::open_url_in_browser(url);
     }
 
+    pub fn toggle_hub_manual_expanded(&mut self, cx: &mut Context<Self>) {
+        self.hub_manual_expanded = !self.hub_manual_expanded;
+        cx.notify();
+    }
+
+    pub fn has_active_hub_cards(&self) -> bool {
+        self.hub_settings.mode == HubRunMode::Connected
+            && self
+                .hub_states
+                .iter()
+                .any(|s| s.enabled && s.snapshot.is_some())
+    }
+
+    pub fn preferred_panel_height_dip(&self) -> f32 {
+        if self.is_processes_expanded() {
+            PANEL_EXPANDED_HEIGHT_DIP
+        } else if self.has_active_hub_cards() {
+            PANEL_HUB_HEIGHT_DIP
+        } else {
+            PANEL_HEIGHT_DIP
+        }
+    }
+
     pub fn set_hub_mode(&mut self, mode: HubRunMode, cx: &mut Context<Self>) {
         self.hub_settings.mode = mode;
         if let Some(ref worker) = self.worker {
@@ -746,11 +781,7 @@ pub fn dismiss_current_panel_window(
 pub fn open_panel_window(state_entity: &Entity<AppState>, anchor: PanelAnchor, cx: &mut App) {
     let initial_height = state_entity.update(cx, |s, _| {
         s.panel_opening = true;
-        if s.is_processes_expanded() {
-            PANEL_EXPANDED_HEIGHT_DIP
-        } else {
-            PANEL_HEIGHT_DIP
-        }
+        s.preferred_panel_height_dip()
     });
 
     let state_for_view = state_entity.clone();

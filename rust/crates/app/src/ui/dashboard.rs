@@ -923,6 +923,61 @@ impl DashboardWindowView {
                     c.secondary
                 };
 
+                let mut left_info = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c.text)
+                            .child(m.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(c.tertiary)
+                            .child(format!("{} 台设备", m.device_count)),
+                    );
+                if is_shared && m.is_admin {
+                    left_info = left_info.child(
+                        div()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(c.drawer_bg)
+                            .text_size(px(9.0))
+                            .text_color(c.accent)
+                            .child("管理员"),
+                    );
+                }
+                if m.locked {
+                    left_info = left_info.child(
+                        div()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(c.badge_hard_bg)
+                            .text_size(px(9.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c.badge_hard_fg)
+                            .child("已锁定"),
+                    );
+                } else if m.gemini_over_quota || m.third_party_over_quota {
+                    left_info = left_info.child(
+                        div()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(c.badge_hard_bg)
+                            .text_size(px(9.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c.badge_hard_fg)
+                            .child("超额"),
+                    );
+                }
+
                 card = card.child(
                     div()
                         .px(px(10.0))
@@ -933,25 +988,7 @@ impl DashboardWindowView {
                         .items_center()
                         .justify_between()
                         .gap(px(10.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(c.text)
-                                        .child(m.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(c.tertiary)
-                                        .child(format!("{} 台设备", m.device_count)),
-                                ),
-                        )
+                        .child(left_info)
                         .child(
                             div()
                                 .text_size(px(11.0))

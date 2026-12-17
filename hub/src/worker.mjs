@@ -22,7 +22,7 @@ function wrapD1(d1) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, _ctx) {
     if (!env.DB) {
       return new Response(
         JSON.stringify({ ok: false, error: 'Missing Cloudflare D1 binding `DB`' }),
