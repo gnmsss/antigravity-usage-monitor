@@ -43,15 +43,16 @@ cat <<NOTES
 
 ## 下载与安装 · Download & Install
 
-### 1. Windows x64（Rust + GPUI 原生客户端）
+### 1. Windows 11 / 10（x64 & ARM64 · Rust + GPUI 原生客户端）
 
-- **MSI 安装包（推荐，免管理员权限） / Windows MSI Installer**: \`AntigravityUsageMonitor-v${VERSION}-win64.msi\`
-- **NSIS 安装包（免管理员权限） / Per-User NSIS Installer**: \`AntigravityUsageMonitor-v${VERSION}-win64-setup.exe\`（可选开机自启，卸载时自动可逆还原 \`agy\` CLI 桥接）
-- **便携版 / Portable ZIP**: \`AntigravityUsageMonitor-v${VERSION}-win64-portable.zip\`
+- **MSI 安装包（推荐，免管理员权限） / Windows MSI Installer**: \`AntigravityUsageMonitor-v${VERSION}-win64.msi\` / \`win-arm64.msi\`
+- **NSIS 安装包（免管理员权限） / Per-User NSIS Installer**: \`AntigravityUsageMonitor-v${VERSION}-win64-setup.exe\` / \`win-arm64-setup.exe\`
+- **便携版 / Portable ZIP**: \`AntigravityUsageMonitor-v${VERSION}-win64-portable.zip\` / \`win-arm64-portable.zip\`
 
-### 2. Linux x64（Rust + GPUI 原生客户端）
+### 2. Linux（x86_64 & ARM64 · Rust + GPUI 原生客户端）
 
-- **便携归档包 / Tarball**: \`AntigravityUsageMonitor-v${VERSION}-linux-x86_64.tar.gz\`（内置 \`.desktop\`、Waybar 配置模板与 KDE Plasma 6 Plasmoid，支持 \`--bar-json\`）
+- **Debian / Ubuntu 安装包 / DEB Package**: \`AntigravityUsageMonitor-v${VERSION}-linux-x86_64.deb\` / \`linux-aarch64.deb\`
+- **通用便携归档包 / Tarball**: \`AntigravityUsageMonitor-v${VERSION}-linux-x86_64.tar.gz\` / \`linux-aarch64.tar.gz\`（内置 \`.desktop\`、Waybar 配置模板与 KDE Plasma 6 Plasmoid，支持 \`--bar-json\`）
 
 ### 3. macOS 15+（Swift 原版 & Rust 跨平台版）
 

@@ -7,6 +7,7 @@ REPO_ROOT="$(cd "$RUST_ROOT/.." && pwd)"
 
 EXEC_NAME="antigravity-usage-monitor"
 SKIP_TESTS="${SKIP_TESTS:-0}"
+BUILD_DEB="${BUILD_DEB:-1}"
 CARGO_TARGET="${CARGO_TARGET:-}"
 
 if [ -n "${APP_VERSION:-}" ]; then
@@ -100,18 +101,71 @@ Headless / Software Vulkan Fallback
 -----------------------------------
 - CLI modes (\`--bar-json\`, \`--statusline-bridge\`, \`--sync-quota-once\`, \`--parity-json\`)
   require zero GPU or display server.
-- On older VMs without a hardware Vulkan GPU, install Mesa software Vulkan (`mesa-vulkan-drivers`)
+- On older VMs without a hardware Vulkan GPU, install Mesa software Vulkan (\`mesa-vulkan-drivers\`)
   and launch with:
-    VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json antigravity-usage-monitor
+    VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.${ARCH}.json antigravity-usage-monitor
 README
 
 echo "==> Packaging tarball: ${TAR_PATH}"
 tar -C "$DIST_ROOT" -czf "$TAR_PATH" "$STAGE_NAME"
 
+DEB_NAME=""
+if [ "$BUILD_DEB" = "1" ] && command -v dpkg-deb >/dev/null 2>&1; then
+  case "$ARCH" in
+    x86_64|amd64)   DEB_ARCH="amd64" ;;
+    aarch64|arm64)  DEB_ARCH="arm64" ;;
+    *)              DEB_ARCH="$ARCH" ;;
+  esac
+  DEB_NAME="AntigravityUsageMonitor-v${VERSION}-linux-${ARCH}.deb"
+  DEB_PATH="$DIST_ROOT/$DEB_NAME"
+  DEB_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/aum-deb.XXXXXX")"
+  trap 'rm -rf "$DEB_STAGE"' EXIT
+
+  mkdir -p "$DEB_STAGE/DEBIAN" \
+           "$DEB_STAGE/usr/bin" \
+           "$DEB_STAGE/usr/share/applications" \
+           "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps" \
+           "$DEB_STAGE/usr/share/antigravity-usage-monitor"
+
+  install -m755 "$BIN_PATH" "$DEB_STAGE/usr/bin/$EXEC_NAME"
+  install -m644 "$SCRIPT_DIR/antigravity-usage-monitor.desktop" "$DEB_STAGE/usr/share/applications/antigravity-usage-monitor.desktop"
+  install -m644 "$SCRIPT_DIR/antigravity-usage-monitor.svg" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/antigravity-usage-monitor.svg"
+  install -m644 "$SCRIPT_DIR/waybar-example.jsonc" "$DEB_STAGE/usr/share/antigravity-usage-monitor/waybar-example.jsonc"
+  cp -R "$SCRIPT_DIR/plasmoid" "$DEB_STAGE/usr/share/antigravity-usage-monitor/kde-plasmoid"
+
+  INSTALLED_KB="$(du -sk "$DEB_STAGE/usr" | awk '{print $1}')"
+  cat > "$DEB_STAGE/DEBIAN/control" <<CONTROL
+Package: antigravity-usage-monitor
+Version: ${VERSION}
+Section: utils
+Priority: optional
+Architecture: ${DEB_ARCH}
+Installed-Size: ${INSTALLED_KB}
+Depends: libc6, libfontconfig1, libfreetype6, libxkbcommon0, libasound2t64 | libasound2, libvulkan1
+Maintainer: Antigravity Usage Monitor <noreply@users.noreply.github.com>
+Homepage: https://github.com/gnmsss/antigravity-usage-monitor
+Description: Native Rust + GPUI Antigravity quota and local token usage monitor
+ Tracks official 5-hour and weekly quota safe-pace lines via agy CLI statusLine,
+ paired with local read-only transcript analytics, cache savings, and multi-agent
+ collaboration breakdowns.
+CONTROL
+
+  echo "==> Packaging Debian package: ${DEB_PATH}"
+  rm -f "$DEB_PATH"
+  dpkg-deb --root-owner-group --build "$DEB_STAGE" "$DEB_PATH"
+fi
+
 pushd "$DIST_ROOT" >/dev/null
-sha256sum "$TAR_NAME" > "$CHECKSUM_PATH"
+if [ -n "$DEB_NAME" ] && [ -f "$DEB_NAME" ]; then
+  sha256sum "$TAR_NAME" "$DEB_NAME" > "$CHECKSUM_PATH"
+else
+  sha256sum "$TAR_NAME" > "$CHECKSUM_PATH"
+fi
 popd >/dev/null
 
 echo "==> Done:"
 ls -lh "$TAR_PATH"
+if [ -n "$DEB_NAME" ] && [ -f "$DIST_ROOT/$DEB_NAME" ]; then
+  ls -lh "$DIST_ROOT/$DEB_NAME"
+fi
 cat "$CHECKSUM_PATH"

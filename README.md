@@ -111,16 +111,17 @@ Pure Rust + GPUI (`rust/`) and pure Swift 6 (`Sources/`) native binaries with ze
 
 Download prebuilt installers and archives for **Windows, Linux, macOS, and the Antigravity MCP Plugin** from [**GitHub Releases**](https://github.com/gnmsss/antigravity-usage-monitor/releases/latest).
 
-### 1. Windows 11 / 10 x64 (Rust + GPUI Native Client)
+### 1. Windows 11 / 10 (x64 & ARM64 · Rust + GPUI Native Client)
 
-- **Windows MSI Installer (Recommended, per-user, no admin required):** Download `AntigravityUsageMonitor-v<version>-win64.msi` and run it (standard Windows Installer supporting silent deployment `msiexec /i` and clean upgrades).
-- **NSIS Per-User Installer (no admin required):** Download `AntigravityUsageMonitor-v<version>-win64-setup.exe` (built with NSIS `installer.nsi`; includes optional launch-at-login and automatic reversible restoration of your `agy` CLI `statusLine` bridge on uninstall).
-- **Portable Archive:** Download `AntigravityUsageMonitor-v<version>-win64-portable.zip`, extract, and launch `antigravity-usage-monitor.exe`.
+- **Windows MSI Installer (Recommended, per-user, no admin required):** Download `AntigravityUsageMonitor-v<version>-win64.msi` (or `win-arm64.msi` for Windows ARM64) and run it — standard Windows Installer supporting `msiexec /i` silent deployment and clean upgrades.
+- **NSIS Per-User Installer (no admin required):** Download `AntigravityUsageMonitor-v<version>-win64-setup.exe` (or `win-arm64-setup.exe`) — includes optional launch-at-login and automatic reversible restoration of your `agy` CLI `statusLine` bridge on uninstall.
+- **Portable Archive:** Download `AntigravityUsageMonitor-v<version>-win64-portable.zip` (or `win-arm64-portable.zip`), extract, and launch `antigravity-usage-monitor.exe`.
 - Includes a DLL-injection-free taskbar dual-row dock, system tray, and desktop floating capsule/ball (which can be toggled Show/Hide anytime from Settings, the panel header pill, or context menu).
 
-### 2. Linux x64 (Rust + GPUI Native Client)
+### 2. Linux (x86_64 & ARM64 · Rust + GPUI Native Client)
 
-- **Tarball Archive:** Download `AntigravityUsageMonitor-v<version>-linux-x86_64.tar.gz`, extract, and run `./antigravity-usage-monitor`.
+- **Debian / Ubuntu Package (`.deb`):** Download `AntigravityUsageMonitor-v<version>-linux-x86_64.deb` (or `linux-aarch64.deb`) and install via `sudo apt install ./AntigravityUsageMonitor-*.deb`.
+- **Tarball Archive (`.tar.gz`):** Download `AntigravityUsageMonitor-v<version>-linux-x86_64.tar.gz` (or `linux-aarch64.tar.gz`), extract, and run `./antigravity-usage-monitor`.
 - Includes `.desktop` entry, D-Bus `StatusNotifierItem` (`X-Ayatana-Label`), Waybar config template, KDE Plasma 6 Plasmoid, and `--bar-json` CLI mode.
 
 ### 3. macOS 15+ (Dual Native Options)

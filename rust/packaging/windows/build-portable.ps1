@@ -3,7 +3,8 @@ param(
     [switch]$SkipTests,
     [switch]$BuildInstaller,
     [switch]$BuildMsi,
-    [string]$Version = ""
+    [string]$Version = "",
+    [string]$Arch = ""
 )
 
 Set-StrictMode -Version Latest
@@ -12,6 +13,17 @@ $ErrorActionPreference = 'Stop'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RustRoot = (Resolve-Path (Join-Path $ScriptDir '..\..')).Path
 $RepoRoot = (Resolve-Path (Join-Path $RustRoot '..')).Path
+
+# Auto-detect host architecture (x64 or arm64) unless explicitly overridden via -Arch
+if ([string]::IsNullOrWhiteSpace($Arch)) {
+    $OsArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+    $Arch = if ($OsArch -eq 'arm64') { 'arm64' } else { 'x64' }
+} else {
+    $Arch = $Arch.ToLowerInvariant()
+}
+$ArtifactArch = if ($Arch -eq 'arm64') { 'win-arm64' } else { 'win64' }
+$WixArch = if ($Arch -eq 'arm64') { 'arm64' } else { 'x64' }
+$DisplayArch = if ($Arch -eq 'arm64') { 'Windows ARM64' } else { 'Windows x64' }
 
 # Parse workspace version from rust/Cargo.toml unless overridden via -Version
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -22,7 +34,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = $Version.TrimStart('v', 'V')
 }
 
-Write-Host "==> Building Antigravity Usage Monitor v$Version (Windows x64)" -ForegroundColor Cyan
+Write-Host "==> Building Antigravity Usage Monitor v$Version ($DisplayArch)" -ForegroundColor Cyan
 
 Push-Location $RustRoot
 try {
@@ -50,10 +62,10 @@ if (-not (Test-Path $ExePath)) {
 }
 
 $DistRoot = Join-Path $RustRoot 'dist'
-$StageName = "AntigravityUsageMonitor-v$Version-win64-portable"
+$StageName = "AntigravityUsageMonitor-v$Version-$ArtifactArch-portable"
 $StageDir = Join-Path $DistRoot $StageName
 $ZipPath = Join-Path $DistRoot "$StageName.zip"
-$ChecksumPath = Join-Path $DistRoot 'SHA256SUMS.txt'
+$ChecksumPath = Join-Path $DistRoot "SHA256SUMS-$ArtifactArch.txt"
 
 New-Item -ItemType Directory -Force -Path $DistRoot | Out-Null
 if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
@@ -68,7 +80,7 @@ if (Test-Path $LicensePath) {
 }
 
 $ReadmeText = @"
-Antigravity Usage Monitor v$Version (Windows x64 Portable)
+Antigravity Usage Monitor v$Version ($DisplayArch Portable)
 ==========================================================
 
 纯 Rust + GPUI 原生跨平台桌面客户端（单文件便携版，零第三方运行时依赖）。
@@ -111,14 +123,14 @@ if ($BuildInstaller) {
         Write-Warning "makensis.exe not found on PATH; skipping NSIS installer build."
     } else {
         $NsiScript = Join-Path $ScriptDir 'installer.nsi'
-        $InstallerOut = Join-Path $DistRoot "AntigravityUsageMonitor-v$Version-win64-setup.exe"
+        $InstallerOut = Join-Path $DistRoot "AntigravityUsageMonitor-v$Version-$ArtifactArch-setup.exe"
         Write-Host "==> Building NSIS per-user installer: $InstallerOut" -ForegroundColor Cyan
         & $Makensis.Source "/DAPP_VERSION=$Version" "/DEXE_PATH=$ExePath" "/DOUT_FILE=$InstallerOut" $NsiScript
         if ($LASTEXITCODE -ne 0) {
             throw "makensis failed with exit code $LASTEXITCODE"
         }
         $ShaSetup = (Get-FileHash -Path $InstallerOut -Algorithm SHA256).Hash.ToLowerInvariant()
-        $ChecksumLines += "$ShaSetup  AntigravityUsageMonitor-v$Version-win64-setup.exe"
+        $ChecksumLines += "$ShaSetup  AntigravityUsageMonitor-v$Version-$ArtifactArch-setup.exe"
     }
 }
 
@@ -133,15 +145,15 @@ if ($BuildMsi) {
     } else {
         $WxsPath = Join-Path $ScriptDir 'installer.wxs'
         $IconPath = Join-Path $RustRoot 'crates\app\assets\app.ico'
-        $MsiOut = Join-Path $DistRoot "AntigravityUsageMonitor-v$Version-win64.msi"
+        $MsiOut = Join-Path $DistRoot "AntigravityUsageMonitor-v$Version-$ArtifactArch.msi"
         $MsiNumericVersion = ($Version -split '[-+]')[0]
-        Write-Host "==> Building Windows MSI per-user installer: $MsiOut" -ForegroundColor Cyan
-        & $Wix.Source build -arch x64 -d "AppVersion=$MsiNumericVersion" -d "ExePath=$ExePath" -d "IconPath=$IconPath" -o $MsiOut $WxsPath
+        Write-Host "==> Building Windows MSI per-user installer ($WixArch): $MsiOut" -ForegroundColor Cyan
+        & $Wix.Source build -arch $WixArch -d "AppVersion=$MsiNumericVersion" -d "ExePath=$ExePath" -d "IconPath=$IconPath" -o $MsiOut $WxsPath
         if ($LASTEXITCODE -ne 0) {
             throw "wix build failed with exit code $LASTEXITCODE"
         }
         $ShaMsi = (Get-FileHash -Path $MsiOut -Algorithm SHA256).Hash.ToLowerInvariant()
-        $ChecksumLines += "$ShaMsi  AntigravityUsageMonitor-v$Version-win64.msi"
+        $ChecksumLines += "$ShaMsi  AntigravityUsageMonitor-v$Version-$ArtifactArch.msi"
     }
 }
 

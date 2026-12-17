@@ -111,16 +111,17 @@ Windows 11/10 免 DLL 注入 Direct2D 任务栏双行嵌入条 + 可随时显隐
 
 前往 [**GitHub Releases**](https://github.com/gnmsss/antigravity-usage-monitor/releases/latest) 下载对应系统的预编译安装包或归档包：
 
-### 1. Windows 11 / 10 x64（Rust + GPUI 原生客户端）
+### 1. Windows 11 / 10（x64 & ARM64 · Rust + GPUI 原生客户端）
 
-- **MSI 安装包（推荐，免管理员权限）**：下载 `AntigravityUsageMonitor-v<version>-win64.msi` 直接安装（标准 Windows Installer，支持 `msiexec` 静默部署与平滑覆盖升级）。
-- **NSIS 安装包（免管理员权限）**：下载 `AntigravityUsageMonitor-v<version>-win64-setup.exe` 直接安装（由 `installer.nsi` 打包，支持可选开机自启，卸载时自动可逆还原 `agy` CLI 的 `statusLine` 桥接配置）。
-- **便携版 ZIP**：下载 `AntigravityUsageMonitor-v<version>-win64-portable.zip` 解压后双击 `antigravity-usage-monitor.exe` 即可运行。
+- **MSI 安装包（推荐，免管理员权限）**：下载 `AntigravityUsageMonitor-v<version>-win64.msi`（ARM64 设备下载 `win-arm64.msi`）直接安装，标准 Windows Installer，支持 `msiexec` 静默部署与平滑覆盖升级。
+- **NSIS 安装包（免管理员权限）**：下载 `AntigravityUsageMonitor-v<version>-win64-setup.exe`（或 `win-arm64-setup.exe`），支持可选开机自启，卸载时自动可逆还原 `agy` CLI 的 `statusLine` 桥接配置。
+- **便携版 ZIP**：下载 `AntigravityUsageMonitor-v<version>-win64-portable.zip`（或 `win-arm64-portable.zip`）解压后双击 `antigravity-usage-monitor.exe` 即可运行。
 - 提供任务栏双行嵌入条、系统托盘与桌面悬浮胶囊/悬浮球（可在设置中心、主面板顶栏或右键菜单中随时切换显示/隐藏）。
 
-### 2. Linux x64（Rust + GPUI 原生客户端）
+### 2. Linux（x86_64 & ARM64 · Rust + GPUI 原生客户端）
 
-- **便携归档包**：下载 `AntigravityUsageMonitor-v<version>-linux-x86_64.tar.gz` 解压后运行 `./antigravity-usage-monitor`。
+- **Debian / Ubuntu 安装包（`.deb`）**：下载 `AntigravityUsageMonitor-v<version>-linux-x86_64.deb`（ARM64 设备下载 `linux-aarch64.deb`），执行 `sudo apt install ./AntigravityUsageMonitor-*.deb` 一键安装。
+- **通用便携归档包（`.tar.gz`）**：下载 `AntigravityUsageMonitor-v<version>-linux-x86_64.tar.gz`（或 `linux-aarch64.tar.gz`）解压后运行 `./antigravity-usage-monitor`。
 - 内置 `.desktop` 桌面入口、D-Bus `StatusNotifierItem`（`X-Ayatana-Label` 顶栏实时文字）、Waybar 配置模板与 KDE Plasma 6 Plasmoid，支持 `--bar-json` 接入任意状态栏。
 
 ### 3. macOS 15+（双原生客户端任选）
