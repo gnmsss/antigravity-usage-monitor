@@ -1,6 +1,6 @@
 cask "antigravity-usage-monitor" do
-  version "0.7.0"
-  sha256 "fdab49ff5e51ea6918e5e3b3681faf3a84c6d48de914532a79a0cecb4d4da9c7"
+  version "0.7.1"
+  sha256 "a524ab47a722a32232189ca12d809c2650c85076203d7326cceed034d655bfff"
 
   url "https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v#{version}/AntigravityUsageMonitor-#{version}-macOS-arm64.zip"
   name "Antigravity Usage Monitor"

@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: gnmsss.AntigravityUsageMonitor
-PackageVersion: 0.7.0
+PackageVersion: 0.7.1
 PackageLocale: en-US
 Publisher: Antigravity Usage Monitor
 PublisherUrl: https://github.com/gnmsss/antigravity-usage-monitor
@@ -23,6 +23,6 @@ Tags:
   - usage-monitor
   - rust
   - gpui
-ReleaseNotesUrl: https://github.com/gnmsss/antigravity-usage-monitor/releases/tag/v0.7.0
+ReleaseNotesUrl: https://github.com/gnmsss/antigravity-usage-monitor/releases/tag/v0.7.1
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
