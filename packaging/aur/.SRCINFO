@@ -1,6 +1,6 @@
 pkgbase = antigravity-usage-monitor-bin
 	pkgdesc = Native Rust + GPUI desktop monitor for Antigravity official quota and local token usage
-	pkgver = 0.8.0
+	pkgver = 0.7.1
 	pkgrel = 1
 	url = https://github.com/gnmsss/antigravity-usage-monitor
 	arch = x86_64
@@ -16,9 +16,9 @@ pkgbase = antigravity-usage-monitor-bin
 	optdepends = waybar: Top-bar JSON integration via --bar-json
 	provides = antigravity-usage-monitor
 	conflicts = antigravity-usage-monitor
-	source_x86_64 = https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.8.0/AntigravityUsageMonitor-v0.8.0-linux-x86_64.tar.gz
-	sha256sums_x86_64 = e22c584456cbd47d35f9d54303c43af61d770a2bb2d3b0ddba9eaae3f1b53360
-	source_aarch64 = https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.8.0/AntigravityUsageMonitor-v0.8.0-linux-aarch64.tar.gz
-	sha256sums_aarch64 = c7248c3ad38068f4271f22dec2ac57f792c9ffad34f8b553ce2c662a6f4031d9
+	source_x86_64 = https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.1/AntigravityUsageMonitor-v0.7.1-linux-x86_64.tar.gz
+	sha256sums_x86_64 = 3615b6271bf462b2337d0a73de98031cb14c11704f2bd531d59efc47d9ac3160
+	source_aarch64 = https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.1/AntigravityUsageMonitor-v0.7.1-linux-aarch64.tar.gz
+	sha256sums_aarch64 = 013e92d3384f2f01d55450bf8514ad2224e701d7324d2102337494e5ca02629b
 
 pkgname = antigravity-usage-monitor-bin

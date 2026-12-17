@@ -1,9 +1,9 @@
 cask "antigravity-usage-monitor-rust" do
   arch arm: "arm64", intel: "x64"
 
-  version "0.8.0"
-  sha256 arm:   "e585d4b4dc55f83970ac9e26101b8ea18ca65f86fc18eeb117401704f0221925",
-         intel: "c6737cc302631f58e6260a7a66ec748e98ddb523521455998ebe26bd2170a1ea"
+  version "0.7.1"
+  sha256 arm:   "0b618830673a66d443090bb8117c365db0f42bf2bf2ae8e1de0fe36c2cdcc7c7",
+         intel: "16128a90925d5568445976af3cb80c6cdd6ab744b4a603549805e37239e34a2d"
 
   url "https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v#{version}/AntigravityUsageMonitor-Rust-v#{version}-macOS-#{arch}.zip"
   name "Antigravity Usage Monitor (Rust + GPUI)"
