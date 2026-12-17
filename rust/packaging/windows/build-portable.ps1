@@ -2,6 +2,7 @@
 param(
     [switch]$SkipTests,
     [switch]$BuildInstaller,
+    [switch]$BuildMsi,
     [string]$Version = ""
 )
 
@@ -118,6 +119,29 @@ if ($BuildInstaller) {
         }
         $ShaSetup = (Get-FileHash -Path $InstallerOut -Algorithm SHA256).Hash.ToLowerInvariant()
         $ChecksumLines += "$ShaSetup  AntigravityUsageMonitor-v$Version-win64-setup.exe"
+    }
+}
+
+if ($BuildMsi) {
+    $Wix = Get-Command wix.exe -ErrorAction SilentlyContinue
+    if (-not $Wix) {
+        $DotnetWix = Join-Path $env:USERPROFILE '.dotnet\tools\wix.exe'
+        if (Test-Path $DotnetWix) { $Wix = Get-Command $DotnetWix }
+    }
+    if (-not $Wix) {
+        Write-Warning "wix.exe not found on PATH; skipping MSI installer build."
+    } else {
+        $WxsPath = Join-Path $ScriptDir 'installer.wxs'
+        $IconPath = Join-Path $RustRoot 'crates\app\assets\app.ico'
+        $MsiOut = Join-Path $DistRoot "AntigravityUsageMonitor-v$Version-win64.msi"
+        $MsiNumericVersion = ($Version -split '[-+]')[0]
+        Write-Host "==> Building Windows MSI per-user installer: $MsiOut" -ForegroundColor Cyan
+        & $Wix.Source build -arch x64 -d "AppVersion=$MsiNumericVersion" -d "ExePath=$ExePath" -d "IconPath=$IconPath" -o $MsiOut $WxsPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "wix build failed with exit code $LASTEXITCODE"
+        }
+        $ShaMsi = (Get-FileHash -Path $MsiOut -Algorithm SHA256).Hash.ToLowerInvariant()
+        $ChecksumLines += "$ShaMsi  AntigravityUsageMonitor-v$Version-win64.msi"
     }
 }
 

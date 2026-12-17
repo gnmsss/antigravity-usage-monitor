@@ -1,0 +1,72 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Antigravity Usage Monitor"
+    Manufacturer="Antigravity Usage Monitor"
+    Version="$(var.AppVersion)"
+    UpgradeCode="8E3B1B8D-7A42-4D9A-9D5E-1A4C52E89B41"
+    Scope="perUser"
+    Compressed="yes">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/gnmsss/antigravity-usage-monitor" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="AntigravityUsageMonitor" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppProgramMenuFolder" Name="Antigravity Usage Monitor" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="3F2C4C9B-9E71-41D6-A4E9-B52C71E12D04">
+        <File Id="AntigravityUsageMonitorExe" Source="$(var.ExePath)" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\AntigravityUsageMonitor\MSI"
+          Name="exe"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShortcutComponents" Directory="AppProgramMenuFolder">
+      <Component Id="StartMenuShortcuts" Guid="C6B14839-227E-442C-B3E1-95D48C17F3A0">
+        <Shortcut
+          Id="AppStartMenuShortcut"
+          Name="Antigravity Usage Monitor"
+          Description="Antigravity official quota and local token usage monitor"
+          Target="[INSTALLFOLDER]antigravity-usage-monitor.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AppIcon.ico" />
+        <Shortcut
+          Id="SettingsStartMenuShortcut"
+          Name="Antigravity Usage Monitor Settings"
+          Description="Open Antigravity Usage Monitor Settings"
+          Target="[INSTALLFOLDER]antigravity-usage-monitor.exe"
+          Arguments="--open-settings"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AppIcon.ico" />
+        <RemoveFolder Id="RemoveAppProgramMenuFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\AntigravityUsageMonitor\MSI"
+          Name="installed"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="Antigravity Usage Monitor" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+  </Package>
+</Wix>

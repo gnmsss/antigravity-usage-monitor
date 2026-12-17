@@ -113,7 +113,8 @@ Download prebuilt installers and archives for **Windows, Linux, macOS, and the A
 
 ### 1. Windows 11 / 10 x64 (Rust + GPUI Native Client)
 
-- **NSIS Per-User Installer (Recommended, no admin required):** Download `AntigravityUsageMonitor-v<version>-win64-setup.exe` and run it. Built with NSIS (`installer.nsi`), installs into `%LOCALAPPDATA%\AntigravityUsageMonitor` with Start Menu shortcuts, optional launch-at-login, and automatic reversible restoration of your `agy` CLI `statusLine` bridge on uninstall.
+- **Windows MSI Installer (Recommended, per-user, no admin required):** Download `AntigravityUsageMonitor-v<version>-win64.msi` and run it (standard Windows Installer supporting silent deployment `msiexec /i` and clean upgrades).
+- **NSIS Per-User Installer (no admin required):** Download `AntigravityUsageMonitor-v<version>-win64-setup.exe` (built with NSIS `installer.nsi`; includes optional launch-at-login and automatic reversible restoration of your `agy` CLI `statusLine` bridge on uninstall).
 - **Portable Archive:** Download `AntigravityUsageMonitor-v<version>-win64-portable.zip`, extract, and launch `antigravity-usage-monitor.exe`.
 - Includes a DLL-injection-free taskbar dual-row dock, system tray, and desktop floating capsule/ball (which can be toggled Show/Hide anytime from Settings, the panel header pill, or context menu).
 
@@ -162,8 +163,8 @@ cargo build --release --bin antigravity-usage-monitor
 **Package Platform Installers & Archives:**
 
 ```powershell
-# Windows: portable ZIP + per-user NSIS installer (*-win64-setup.exe, requires NSIS / makensis)
-.\rust\packaging\windows\build-portable.ps1 -BuildInstaller
+# Windows: portable ZIP + NSIS (*-win64-setup.exe) + MSI (*-win64.msi, requires NSIS & WiX v5)
+.\rust\packaging\windows\build-portable.ps1 -BuildInstaller -BuildMsi
 ```
 
 ```bash

@@ -132,15 +132,17 @@ jobs:
         with:
           workspaces: "rust -> target"
 
-      - name: Install NSIS
-        shell: pwsh
-        run: choco install nsis -y --no-progress
-
-      - name: Build Windows portable ZIP & NSIS installer
+      - name: Install NSIS & WiX v5 (MSI)
         shell: pwsh
         run: |
-          $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
-          .\rust\packaging\windows\build-portable.ps1 -Version "${{ steps.version.outputs.version }}" -BuildInstaller
+          choco install nsis -y --no-progress
+          dotnet tool install --global wix --version 5.0.2
+
+      - name: Build Windows portable ZIP, NSIS installer & MSI installer
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Program Files (x86)\NSIS;$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          .\rust\packaging\windows\build-portable.ps1 -Version "${{ steps.version.outputs.version }}" -BuildInstaller -BuildMsi
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -149,6 +151,7 @@ jobs:
           path: |
             rust/dist/*.zip
             rust/dist/*-setup.exe
+            rust/dist/*.msi
 
   build-rust-macos:
     name: Build Rust Desktop (macOS arm64 & x64)
@@ -276,7 +279,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          (cd dist && sha256sum *.dmg *.zip *.exe *.tar.gz > SHA256SUMS.txt)
+          (cd dist && sha256sum *.dmg *.zip *.exe *.msi *.tar.gz > SHA256SUMS.txt)
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
@@ -294,7 +297,7 @@ jobs:
           if [[ "$TAG" == *-* ]]; then
             EXTRA_FLAGS+=(--prerelease)
           fi
-          ASSETS=(dist/*.dmg dist/*.zip dist/*.exe dist/*.tar.gz dist/SHA256SUMS.txt)
+          ASSETS=(dist/*.dmg dist/*.zip dist/*.exe dist/*.msi dist/*.tar.gz dist/SHA256SUMS.txt)
           if bash Scripts/release-notes.sh "$VERSION" "$ZIP_SHA" > release-notes.md; then
             gh release create "$TAG" \
               "${ASSETS[@]}" \

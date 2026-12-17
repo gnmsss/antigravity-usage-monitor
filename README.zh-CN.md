@@ -113,7 +113,8 @@ Windows 11/10 免 DLL 注入 Direct2D 任务栏双行嵌入条 + 可随时显隐
 
 ### 1. Windows 11 / 10 x64（Rust + GPUI 原生客户端）
 
-- **NSIS 安装包（推荐，免管理员权限）**：下载 `AntigravityUsageMonitor-v<version>-win64-setup.exe` 直接安装（由 `installer.nsi` 打包，默认安装至 `%LOCALAPPDATA%\AntigravityUsageMonitor`），自带开始菜单快捷方式与可选开机自启，卸载时自动可逆还原 `agy` CLI 的 `statusLine` 桥接配置。
+- **MSI 安装包（推荐，免管理员权限）**：下载 `AntigravityUsageMonitor-v<version>-win64.msi` 直接安装（标准 Windows Installer，支持 `msiexec` 静默部署与平滑覆盖升级）。
+- **NSIS 安装包（免管理员权限）**：下载 `AntigravityUsageMonitor-v<version>-win64-setup.exe` 直接安装（由 `installer.nsi` 打包，支持可选开机自启，卸载时自动可逆还原 `agy` CLI 的 `statusLine` 桥接配置）。
 - **便携版 ZIP**：下载 `AntigravityUsageMonitor-v<version>-win64-portable.zip` 解压后双击 `antigravity-usage-monitor.exe` 即可运行。
 - 提供任务栏双行嵌入条、系统托盘与桌面悬浮胶囊/悬浮球（可在设置中心、主面板顶栏或右键菜单中随时切换显示/隐藏）。
 
@@ -162,8 +163,8 @@ cargo build --release --bin antigravity-usage-monitor
 **本地打包各平台安装包与归档：**
 
 ```powershell
-# Windows：生成便携版 .zip + 免管理员 NSIS 安装包（*-win64-setup.exe，需安装 NSIS / makensis）
-.\rust\packaging\windows\build-portable.ps1 -BuildInstaller
+# Windows：生成便携版 .zip + NSIS 安装包（*-win64-setup.exe）+ MSI 安装包（*-win64.msi，需安装 NSIS 与 WiX v5）
+.\rust\packaging\windows\build-portable.ps1 -BuildInstaller -BuildMsi
 ```
 
 ```bash
