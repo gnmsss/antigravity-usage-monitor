@@ -45,7 +45,7 @@ cat <<NOTES
 
 ### 1. Windows x64（Rust + GPUI 原生客户端）
 
-- **安装版（推荐，免管理员权限） / Per-User Installer**: \`AntigravityUsageMonitor-v${VERSION}-win64-setup.exe\`
+- **NSIS 安装包（推荐，免管理员权限） / Per-User NSIS Installer**: \`AntigravityUsageMonitor-v${VERSION}-win64-setup.exe\`（自动配置开始菜单、可选开机自启，卸载时自动可逆还原 \`agy\` CLI 桥接）
 - **便携版 / Portable ZIP**: \`AntigravityUsageMonitor-v${VERSION}-win64-portable.zip\`
 
 ### 2. Linux x64（Rust + GPUI 原生客户端）

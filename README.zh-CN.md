@@ -113,8 +113,8 @@ Windows 11/10 免 DLL 注入 Direct2D 任务栏双行嵌入条 + 可随时显隐
 
 ### 1. Windows 11 / 10 x64（Rust + GPUI 原生客户端）
 
-- **安装版（推荐，免管理员权限）**：下载 `AntigravityUsageMonitor-v<version>-win64-setup.exe` 直接安装，支持开始菜单快捷方式与可选开机自启，卸载时自动可逆还原 `agy` CLI 的 `statusLine` 桥接配置。
-- **便携版**：下载 `AntigravityUsageMonitor-v<version>-win64-portable.zip` 解压后双击 `antigravity-usage-monitor.exe` 即可运行。
+- **NSIS 安装包（推荐，免管理员权限）**：下载 `AntigravityUsageMonitor-v<version>-win64-setup.exe` 直接安装（由 `installer.nsi` 打包，默认安装至 `%LOCALAPPDATA%\AntigravityUsageMonitor`），自带开始菜单快捷方式与可选开机自启，卸载时自动可逆还原 `agy` CLI 的 `statusLine` 桥接配置。
+- **便携版 ZIP**：下载 `AntigravityUsageMonitor-v<version>-win64-portable.zip` 解压后双击 `antigravity-usage-monitor.exe` 即可运行。
 - 提供任务栏双行嵌入条、系统托盘与桌面悬浮胶囊/悬浮球（可在设置中心、主面板顶栏或右键菜单中随时切换显示/隐藏）。
 
 ### 2. Linux x64（Rust + GPUI 原生客户端）
@@ -157,6 +157,21 @@ git clone https://github.com/gnmsss/antigravity-usage-monitor.git
 cd antigravity-usage-monitor/rust
 cargo test --workspace
 cargo build --release --bin antigravity-usage-monitor
+```
+
+**本地打包各平台安装包与归档：**
+
+```powershell
+# Windows：生成便携版 .zip + 免管理员 NSIS 安装包（*-win64-setup.exe，需安装 NSIS / makensis）
+.\rust\packaging\windows\build-portable.ps1 -BuildInstaller
+```
+
+```bash
+# macOS：生成自签名 .app + .zip + .dmg
+BUILD_DMG=1 ./rust/packaging/macos/build-app.sh
+
+# Linux：生成 .tar.gz（内置 .desktop、Waybar 配置与 KDE Plasma 6 Plasmoid）
+./rust/packaging/linux/build-tarball.sh
 ```
 
 **macOS 原版 Swift 6 客户端（macOS 15+ 与 Swift 6）：**

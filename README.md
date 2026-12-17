@@ -113,7 +113,7 @@ Download prebuilt installers and archives for **Windows, Linux, macOS, and the A
 
 ### 1. Windows 11 / 10 x64 (Rust + GPUI Native Client)
 
-- **Per-User Installer (Recommended, no admin required):** Download `AntigravityUsageMonitor-v<version>-win64-setup.exe` and run it. Installs Start Menu shortcuts, optional launch-at-login, and cleanly restores your `agy` CLI `statusLine` settings on uninstall.
+- **NSIS Per-User Installer (Recommended, no admin required):** Download `AntigravityUsageMonitor-v<version>-win64-setup.exe` and run it. Built with NSIS (`installer.nsi`), installs into `%LOCALAPPDATA%\AntigravityUsageMonitor` with Start Menu shortcuts, optional launch-at-login, and automatic reversible restoration of your `agy` CLI `statusLine` bridge on uninstall.
 - **Portable Archive:** Download `AntigravityUsageMonitor-v<version>-win64-portable.zip`, extract, and launch `antigravity-usage-monitor.exe`.
 - Includes a DLL-injection-free taskbar dual-row dock, system tray, and desktop floating capsule/ball (which can be toggled Show/Hide anytime from Settings, the panel header pill, or context menu).
 
@@ -157,6 +157,21 @@ git clone https://github.com/gnmsss/antigravity-usage-monitor.git
 cd antigravity-usage-monitor/rust
 cargo test --workspace
 cargo build --release --bin antigravity-usage-monitor
+```
+
+**Package Platform Installers & Archives:**
+
+```powershell
+# Windows: portable ZIP + per-user NSIS installer (*-win64-setup.exe, requires NSIS / makensis)
+.\rust\packaging\windows\build-portable.ps1 -BuildInstaller
+```
+
+```bash
+# macOS: self-signed .app + .zip + .dmg
+BUILD_DMG=1 ./rust/packaging/macos/build-app.sh
+
+# Linux: .tar.gz with .desktop, Waybar config & KDE Plasma 6 Plasmoid
+./rust/packaging/linux/build-tarball.sh
 ```
 
 **macOS Swift 6 Client (macOS 15+ & Swift 6):**
