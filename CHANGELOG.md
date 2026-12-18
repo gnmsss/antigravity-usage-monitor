@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-18
+
+### Added
+
+- **Proactive Update Prompt Dialog & Main Panel Update Banner**
+  - Added a dedicated native update prompt dialog (`UpdatePromptWindowView`) that automatically appears once per newly discovered release (without repeating if dismissed or skipped), showing version transition, localized release notes, real-time download progress bar, and one-click actions (**Skip this version**, **Remind me later**, **Update now**).
+  - Added a compact actionable update banner at the top of the main popup panel with direct **Skip** / **Update** controls, keeping progress visible inside the update dialog when an upgrade starts.
+  - Added `--demo --demo-update` preview flag for testing update prompts locally without publishing a release.
+
+### Fixed
+
+- **Butter-Smooth Desktop Floating Capsule / Ball Dragging (Windows / macOS / Linux X11)**
+  - Replaced GPUI hitbox-gated drag tracking on Windows with a dedicated native Win32 subclass drag controller (`floating_window_subclass_proc`) paired with a transient 2ms high-resolution waitable-timer pacer (`DwmFlush` fallback): completely eliminates drag freezes when dragging fast outside the 38px-tall non-activating (`WS_EX_NOACTIVATE`) capsule, prevents 1000Hz+ gaming mouse `SetWindowPos` flooding and DWM Z-order thrashing (`SWP_NOZORDER | SWP_NOOWNERZORDER`), honors left-handed `SM_SWAPBUTTON` and UIPI fallback, and cleanly re-anchors grab ratio across mixed-DPI monitors (`WM_DPICHANGED`).
+  - Improved screen-edge snapping for fast flicks pushed past monitor edges, deferred live metric auto-resizes during active drags, and synced post-drag hover / `TME_LEAVE` state for reliable edge auto-tucking.
+  - Switched macOS and Linux X11 floating widget dragging to window-wide capture-phase `window.on_mouse_event` listeners (no longer dropped outside the capsule hitbox), optimized macOS moves with `setFrameOrigin`, and cached a persistent per-thread X11 connection instead of reconnecting on every drag event.
+
 ## [0.7.1] - 2026-12-17
 
 ### Added

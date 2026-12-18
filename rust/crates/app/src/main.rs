@@ -26,7 +26,7 @@ use crate::screenshot_mode::{ScreenshotConfig, run_screenshot_session};
 
 use crate::state::{
     AppState, check_for_updates, handle_platform_event, open_dashboard_window,
-    open_floating_window, open_panel_window, open_settings_window,
+    open_floating_window, open_panel_window, open_settings_window, open_update_prompt_window,
 };
 use crate::ui::settings::SettingsTab;
 use crate::worker::{EngineWorker, WorkerMessage};
@@ -208,6 +208,7 @@ fn main() {
         _ => None,
     });
     let demo_mode = args.iter().any(|a| a == "--demo") || screenshot_dir.is_some();
+    let demo_update_preview = demo_mode && args.iter().any(|a| a == "--demo-update");
     let open_panel_on_start = args.iter().any(|a| a == "--open-panel");
     let open_dashboard_on_start = args.iter().any(|a| a == "--open-dashboard");
     let open_settings_on_start = args.iter().any(|a| a == "--open-settings");
@@ -338,8 +339,34 @@ fn main() {
                         _ => SettingsTab::MenuBar,
                     };
                 }
+                if demo_update_preview {
+                    let target = platform::updater::detect_update_target();
+                    let demo_info = usage_core::AppUpdateInfo {
+                        version: "0.7.2".to_string(),
+                        tag_name: "v0.7.2".to_string(),
+                        release_url: usage_core::DEFAULT_RELEASES_PAGE_URL.to_string(),
+                        download_url: Some(
+                            "https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.2/AntigravityUsageMonitor-v0.7.2-win64-portable.zip"
+                                .to_string(),
+                        ),
+                        asset_name: Some(
+                            "AntigravityUsageMonitor-v0.7.2-win64-portable.zip".to_string(),
+                        ),
+                        checksums_url: None,
+                        release_notes: "## 更新内容\n- 彻底重构 Windows 桌面悬浮胶囊拖拽引擎，高刷屏与高回报率鼠标下全程丝滑不卡顿。\n- 新增发现新版本时的弹窗提示与主面板更新横幅，支持一键跳过此版本或立即在线升级。\n- 跨 DPI 多显示器拖动时自动按抓取点重新锚定，贴边吸附更精准。\n".to_string(),
+                        published_at: None,
+                        install_kind: target.install_kind,
+                    };
+                    st.available_update = Some(demo_info.clone());
+                    st.update_phase = usage_core::UpdatePhase::Available(demo_info);
+                    st.update_status_text = Some("发现新版本 v0.7.2".to_string());
+                }
                 st
             });
+
+            if demo_update_preview {
+                open_update_prompt_window(&state_entity, cx);
+            }
 
             if initial_prefs.floating_widget_enabled && caps.supports_floating_widget {
                 open_floating_window(&state_entity, cx);

@@ -7,12 +7,14 @@ use gpui::{
 };
 use platform::{PanelAnchor, PlatformEvent};
 use usage_core::{
-    AppPreferences, LiveProcessInfo, ProcessKind, QuotaBucket, QuotaSummary, RoutingAlertSummary,
-    RoutingHealthStatus, SectionDensity, SpendPeriod, format_compact_tokens, format_relative_age,
+    AppPreferences, AppUpdateInfo, CURRENT_APP_VERSION, LiveProcessInfo, ProcessKind, QuotaBucket,
+    QuotaSummary, RoutingAlertSummary, RoutingHealthStatus, SectionDensity, SpendPeriod,
+    UpdatePhase, format_compact_tokens, format_relative_age,
 };
 
 use crate::state::{
-    AppState, dismiss_current_panel_window, handle_platform_event, open_dashboard_window,
+    AppState, dismiss_current_panel_window, dismiss_update_and_close_prompt, handle_platform_event,
+    install_available_update, open_dashboard_window, open_update_prompt_window,
 };
 use crate::theme::{Palette, hex};
 use crate::ui::settings::SettingsTab;
@@ -199,11 +201,15 @@ impl Render for MainPanelView {
         let sync_status_message = app_state.sync_status_message.clone();
         let bridge_installed = app_state.bridge_status.is_installed();
         let has_update_badge = app_state.shows_settings_update_badge();
+        let visible_update = app_state.visible_available_update().cloned();
+        let update_phase = app_state.update_phase.clone();
+        let update_status_text = app_state.update_status_text.clone();
         let spend = snapshot.spend_for(period).clone();
 
         let state_for_esc = self.state.clone();
         let state_for_proc = self.state.clone();
         let state_for_alerts = self.state.clone();
+        let state_for_update = self.state.clone();
         let state_for_footer = self.state.clone();
 
         let has_unread_routing = snapshot.routing_alerts.unread_hard_count > 0
@@ -216,6 +222,15 @@ impl Render for MainPanelView {
             .overflow_y_scroll()
             .flex()
             .flex_col();
+
+        if let Some(ref update_info) = visible_update {
+            body = body.child(self.render_update_banner(
+                update_info,
+                &update_phase,
+                update_status_text.as_deref(),
+                state_for_update,
+            ));
+        }
 
         if has_unread_routing {
             body = body.child(self.render_routing_alert_banner(
@@ -463,6 +478,184 @@ impl MainPanelView {
                             .child(plan_label),
                     ),
             )
+            .into_any_element()
+    }
+
+    fn render_update_banner(
+        &self,
+        info: &AppUpdateInfo,
+        phase: &UpdatePhase,
+        status_text: Option<&str>,
+        state_entity: Entity<AppState>,
+    ) -> AnyElement {
+        let busy = phase.is_busy();
+        let download_frac = phase.download_fraction();
+        let accent = Palette::accent();
+        let bg = hex(0x4F8CFF, 0.13);
+        let border = hex(0x4F8CFF, 0.38);
+
+        let title = format!("发现新版本 v{}", info.version);
+        let subtitle = if let Some(frac) = download_frac {
+            let pct = (frac * 100.0).round() as i32;
+            format!("正在下载更新 ({pct}%)…")
+        } else if matches!(phase, UpdatePhase::Installing { .. }) {
+            "SHA-256 校验通过，正在安装并重启…".to_string()
+        } else if matches!(phase, UpdatePhase::Failed(_)) {
+            status_text
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "更新失败，点击重试或查看详情".to_string())
+        } else {
+            format!("当前 v{CURRENT_APP_VERSION} · 点击查看说明或直接更新")
+        };
+
+        let st_detail = state_entity.clone();
+        let st_skip = state_entity.clone();
+        let st_install = state_entity.clone();
+        let st_progress = state_entity;
+
+        let mut card = div()
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("panel-update-banner-details")
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                let st = st_detail.clone();
+                                dismiss_current_panel_window(&st, window, cx);
+                                cx.defer(move |cx| {
+                                    open_update_prompt_window(&st, cx);
+                                });
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(accent))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(accent)
+                                            .child(title),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(Palette::secondary())
+                                    .truncate()
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .when(!busy, |el| {
+                                el.child(
+                                    div()
+                                        .id("btn-panel-skip-update")
+                                        .px(px(6.5))
+                                        .py(px(3.5))
+                                        .rounded(px(5.0))
+                                        .bg(Palette::control_surface())
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(Palette::control_selected()))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            dismiss_update_and_close_prompt(&st_skip, cx);
+                                        })
+                                        .text_size(px(10.0))
+                                        .text_color(Palette::secondary())
+                                        .child("跳过"),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-panel-install-update")
+                                        .px(px(7.5))
+                                        .py(px(3.5))
+                                        .rounded(px(5.0))
+                                        .bg(Palette::accent())
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(hex(0x3B78F0, 1.0)))
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            let st = st_install.clone();
+                                            dismiss_current_panel_window(&st, window, cx);
+                                            cx.defer(move |cx| {
+                                                open_update_prompt_window(&st, cx);
+                                                install_available_update(&st, cx);
+                                            });
+                                        })
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgba(0xFFFFFFFF))
+                                        .child("更新"),
+                                )
+                            })
+                            .when(busy, |el| {
+                                el.child(
+                                    div()
+                                        .id("btn-panel-update-progress")
+                                        .px(px(7.0))
+                                        .py(px(3.5))
+                                        .rounded(px(5.0))
+                                        .bg(Palette::accent_pill_bg())
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(hex(0x4F8CFF, 0.34)))
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            let st = st_progress.clone();
+                                            dismiss_current_panel_window(&st, window, cx);
+                                            cx.defer(move |cx| {
+                                                open_update_prompt_window(&st, cx);
+                                            });
+                                        })
+                                        .text_size(px(10.0))
+                                        .text_color(Palette::accent_pill_text())
+                                        .child("查看进度"),
+                                )
+                            }),
+                    ),
+            );
+
+        if let Some(frac) = download_frac {
+            let bar_w = (304.0 * frac.clamp(0.0, 1.0)).max(4.0);
+            card = card.child(
+                div()
+                    .w_full()
+                    .h(px(3.5))
+                    .rounded_full()
+                    .bg(Palette::track())
+                    .overflow_hidden()
+                    .child(div().w(px(bar_w)).h_full().rounded_full().bg(accent)),
+            );
+        }
+
+        div()
+            .flex_shrink_0()
+            .px(px(16.0))
+            .pb(px(6.0))
+            .child(card)
             .into_any_element()
     }
 

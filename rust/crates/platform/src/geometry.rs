@@ -93,9 +93,11 @@ pub fn snap_floating_rect_to_work_area(
         .top
         .clamp(work.top + margin, (work.bottom - h - margin).max(work.top));
 
-    let dist_left = (rect.left - work.left).abs();
-    let dist_right = (work.right - rect.right).abs();
-    let dist_top = (rect.top - work.top).abs();
+    // Treat pushing onto or past an outer edge as distance 0 so fast flicks toward a screen
+    // edge reliably snap instead of bouncing back to `margin` with `SnapEdge::None`.
+    let dist_left = (rect.left - work.left).max(0);
+    let dist_right = (work.right - rect.right).max(0);
+    let dist_top = (rect.top - work.top).max(0);
 
     let edge = if dist_left <= snap_threshold && dist_left <= dist_right {
         final_x = work.left;
@@ -111,6 +113,28 @@ pub fn snap_floating_rect_to_work_area(
     };
 
     ((final_x, final_y), edge)
+}
+
+/// Computes the normalized `(rx, ry)` cursor position inside a window rect (`0.0..=1.0`)
+/// so mixed-DPI monitor crossings can keep the dragged pill glued under the pointer.
+pub fn compute_grab_ratio(cursor_px: (i32, i32), rect: ScreenRect) -> (f32, f32) {
+    let w = rect.width().max(1) as f32;
+    let h = rect.height().max(1) as f32;
+    let rx = ((cursor_px.0 - rect.left) as f32 / w).clamp(0.0, 1.0);
+    let ry = ((cursor_px.1 - rect.top) as f32 / h).clamp(0.0, 1.0);
+    (rx, ry)
+}
+
+/// Computes the window top-left origin that preserves `grab_ratio` under `cursor_px`
+/// after a window changes physical pixel size (e.g. across mixed-DPI monitors).
+pub fn origin_for_grab_ratio(
+    cursor_px: (i32, i32),
+    win_size_px: (i32, i32),
+    grab_ratio: (f32, f32),
+) -> (i32, i32) {
+    let ox = (grab_ratio.0.clamp(0.0, 1.0) * win_size_px.0.max(1) as f32).round() as i32;
+    let oy = (grab_ratio.1.clamp(0.0, 1.0) * win_size_px.1.max(1) as f32).round() as i32;
+    (cursor_px.0 - ox, cursor_px.1 - oy)
 }
 
 /// Computes the tucked (partially hidden off-edge) origin for a snapped floating widget.
@@ -192,5 +216,47 @@ mod tests {
         let (tx, ty) = compute_tucked_origin((sx, sy), 52, 52, edge, work, true);
         assert_eq!(tx, 1920 - 17);
         assert_eq!(ty, 200);
+    }
+
+    #[test]
+    fn fast_flick_past_edges_still_snaps_cleanly() {
+        let work = ScreenRect::new(0, 0, 1920, 1040);
+
+        // Pushed well past the left edge during a fast flick
+        let past_left = ScreenRect::new(-80, 220, 260, 258);
+        let ((lx, ly), ledge) = snap_floating_rect_to_work_area(past_left, work, 28, 6);
+        assert_eq!(ledge, SnapEdge::Left);
+        assert_eq!((lx, ly), (0, 220));
+
+        // Pushed well past the right edge during a fast flick
+        let past_right = ScreenRect::new(1660, 220, 2000, 258);
+        let ((rx, ry), redge) = snap_floating_rect_to_work_area(past_right, work, 28, 6);
+        assert_eq!(redge, SnapEdge::Right);
+        assert_eq!((rx, ry), (1920 - 340, 220));
+
+        // Pushed above the top edge
+        let past_top = ScreenRect::new(700, -45, 1040, -7);
+        let ((tx, ty), tedge) = snap_floating_rect_to_work_area(past_top, work, 28, 6);
+        assert_eq!(tedge, SnapEdge::Top);
+        assert_eq!((tx, ty), (700, 0));
+    }
+
+    #[test]
+    fn mixed_dpi_grab_ratio_keeps_cursor_glued_to_pill() {
+        // Grabbed 75% across width and 50% down height on a 150% DPI monitor (420x57)
+        let rect_150 = ScreenRect::new(2200, 300, 2620, 357);
+        let grab_cursor = (2515, 329);
+        let ratio = compute_grab_ratio(grab_cursor, rect_150);
+        assert!((ratio.0 - 0.75).abs() < 0.01);
+        assert!((ratio.1 - 0.50).abs() < 0.02);
+
+        // Crosses onto a 100% DPI monitor where the pill shrinks to 280x38
+        let new_cursor = (2660, 330);
+        let (nx, ny) = origin_for_grab_ratio(new_cursor, (280, 38), ratio);
+        // Cursor must stay strictly inside the shrunk pill at ~75% / ~50%
+        assert!(new_cursor.0 >= nx && new_cursor.0 <= nx + 280);
+        assert!(new_cursor.1 >= ny && new_cursor.1 <= ny + 38);
+        assert_eq!(nx, 2660 - 210);
+        assert_eq!(ny, 330 - 19);
     }
 }

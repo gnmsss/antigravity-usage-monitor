@@ -1,8 +1,10 @@
 use std::time::Duration;
 
+#[cfg(not(target_os = "windows"))]
+use gpui::{DispatchPhase, MouseDownEvent, MouseMoveEvent, canvas};
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Render, Subscription, Window, div, prelude::*, px, transparent_black,
+    AnyElement, Context, Entity, FontWeight, MouseButton, MouseUpEvent, Render, Subscription,
+    Window, div, prelude::*, px, transparent_black,
 };
 use platform::{PanelAnchor, PlatformEvent};
 use usage_core::{FloatingWidgetMode, SnapEdge};
@@ -54,6 +56,7 @@ pub fn capsule_width_dip_for_metrics(metrics: &usage_core::TaskbarMetrics) -> f3
     rounded
 }
 
+#[cfg(not(target_os = "windows"))]
 #[derive(Debug, Clone, Copy)]
 struct DragSession {
     start_cursor_px: (i32, i32),
@@ -65,6 +68,11 @@ pub struct FloatingWidgetView {
     state: Entity<AppState>,
     hovered: bool,
     tucked: bool,
+    #[cfg(target_os = "windows")]
+    native_dragging: bool,
+    #[cfg(target_os = "windows")]
+    drag_notifier: async_channel::Sender<platform::windows::window_ext::FloatingDragNotification>,
+    #[cfg(not(target_os = "windows"))]
     drag: Option<DragSession>,
     snap_edge: SnapEdge,
     /// Un-tucked resting top-left physical position.
@@ -91,6 +99,24 @@ impl FloatingWidgetView {
             initial_prefs.floating_snap_edge,
         );
 
+        #[cfg(target_os = "windows")]
+        let drag_notifier = {
+            let (drag_tx, drag_rx) = async_channel::unbounded();
+            attach_windows_drag_notifier(window, drag_tx.clone());
+            let window_handle = window.window_handle();
+            cx.spawn(async move |this, cx| {
+                while let Ok(ev) = drag_rx.recv().await {
+                    let _ = cx.update_window(window_handle, |_, window, cx| {
+                        let _ = this.update(cx, |view, cx| {
+                            view.handle_native_drag_notification(ev, window, cx);
+                        });
+                    });
+                }
+            })
+            .detach();
+            drag_tx
+        };
+
         let state_sub = cx.observe(&state, |this, state, cx| {
             let auto_hide = state.read(cx).prefs.floating_auto_hide_on_edge;
             if !auto_hide && this.tucked {
@@ -112,12 +138,28 @@ impl FloatingWidgetView {
             state,
             hovered: false,
             tucked: false,
+            #[cfg(target_os = "windows")]
+            native_dragging: false,
+            #[cfg(target_os = "windows")]
+            drag_notifier,
+            #[cfg(not(target_os = "windows"))]
             drag: None,
             snap_edge,
             resting_origin_px,
             last_applied_size_dip: (w_dip, h_dip),
             tuck_generation: 0,
             _subscriptions: vec![state_sub],
+        }
+    }
+
+    fn is_dragging(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.native_dragging
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.drag.is_some()
         }
     }
 
@@ -136,9 +178,74 @@ impl FloatingWidgetView {
             prefs.floating_origin_px.or(Some(self.resting_origin_px)),
             prefs.floating_snap_edge,
         );
+        #[cfg(target_os = "windows")]
+        attach_windows_drag_notifier(window, self.drag_notifier.clone());
         self.resting_origin_px = origin;
         self.snap_edge = edge;
         self.last_applied_size_dip = (w_dip, h_dip);
+    }
+
+    #[cfg(target_os = "windows")]
+    fn handle_native_drag_notification(
+        &mut self,
+        event: platform::windows::window_ext::FloatingDragNotification,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use platform::windows::window_ext::{
+            FloatingDragNotification, allow_current_process_foreground, get_window_rect,
+            hwnd_from_raw,
+        };
+        use raw_window_handle::HasWindowHandle;
+
+        match event {
+            FloatingDragNotification::DragStarted => {
+                self.native_dragging = true;
+                self.tuck_generation = self.tuck_generation.wrapping_add(1);
+                self.tucked = false;
+            }
+            FloatingDragNotification::Clicked(mut rect) => {
+                self.native_dragging = false;
+                if self.tucked {
+                    self.apply_tuck_state(false, window);
+                    if let Ok(handle) = HasWindowHandle::window_handle(window) {
+                        if let Some(hwnd) = hwnd_from_raw(handle.as_raw()) {
+                            if let Some(fresh) = get_window_rect(hwnd) {
+                                rect = fresh;
+                            }
+                        }
+                    }
+                }
+                allow_current_process_foreground();
+                let anchor = PanelAnchor::FloatingWidget(rect);
+                let state = self.state.clone();
+                cx.defer(move |cx| {
+                    handle_platform_event(&state, PlatformEvent::TogglePanel(anchor), cx);
+                });
+            }
+            FloatingDragNotification::DragFinished {
+                origin_px,
+                snap_edge,
+                cursor_inside,
+            } => {
+                self.native_dragging = false;
+                self.tucked = false;
+                self.snap_edge = snap_edge;
+                self.resting_origin_px = origin_px;
+                self.hovered = cursor_inside;
+
+                self.state.update(cx, |s, _| {
+                    s.prefs.floating_origin_px = Some(origin_px);
+                    s.prefs.floating_snap_edge = snap_edge;
+                    s.persist_preferences();
+                });
+
+                if snap_edge != SnapEdge::None && !cursor_inside {
+                    self.schedule_edge_tuck(window, cx);
+                }
+                cx.notify();
+            }
+        }
     }
 
     fn apply_tuck_state(&mut self, tucked: bool, window: &Window) {
@@ -227,7 +334,7 @@ impl FloatingWidgetView {
 
     fn schedule_edge_tuck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let auto_hide = self.state.read(cx).prefs.floating_auto_hide_on_edge;
-        if !auto_hide || self.snap_edge == SnapEdge::None || self.drag.is_some() || self.hovered {
+        if !auto_hide || self.snap_edge == SnapEdge::None || self.is_dragging() || self.hovered {
             return;
         }
         self.tuck_generation = self.tuck_generation.wrapping_add(1);
@@ -244,7 +351,7 @@ impl FloatingWidgetView {
                     if view.tuck_generation == generation
                         && still_auto
                         && !view.hovered
-                        && view.drag.is_none()
+                        && !view.is_dragging()
                         && view.snap_edge != SnapEdge::None
                     {
                         view.apply_tuck_state(true, window);
@@ -256,36 +363,17 @@ impl FloatingWidgetView {
         .detach();
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn on_left_mouse_down(
         &mut self,
         _ev: &MouseDownEvent,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
         if self.tucked {
             self.apply_tuck_state(false, window);
         }
-
-        #[cfg(target_os = "windows")]
-        {
-            use platform::windows::window_ext::{
-                get_cursor_pos, get_window_rect, hwnd_from_raw, set_mouse_capture,
-            };
-            use raw_window_handle::HasWindowHandle;
-
-            if let Ok(handle) = HasWindowHandle::window_handle(window) {
-                if let Some(hwnd) = hwnd_from_raw(handle.as_raw()) {
-                    if let (Some(cursor), Some(rect)) = (get_cursor_pos(), get_window_rect(hwnd)) {
-                        set_mouse_capture(hwnd);
-                        self.drag = Some(DragSession {
-                            start_cursor_px: cursor,
-                            start_win_origin_px: (rect.left, rect.top),
-                            moved: false,
-                        });
-                    }
-                }
-            }
-        }
+        self.tuck_generation = self.tuck_generation.wrapping_add(1);
 
         #[cfg(target_os = "macos")]
         {
@@ -329,13 +417,12 @@ impl FloatingWidgetView {
                 }
             }
         }
-
-        cx.notify();
     }
 
-    fn on_mouse_move(
+    #[cfg(not(target_os = "windows"))]
+    fn on_window_mouse_move(
         &mut self,
-        _ev: &MouseMoveEvent,
+        ev: &MouseMoveEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -343,30 +430,10 @@ impl FloatingWidgetView {
             return;
         };
 
-        #[cfg(target_os = "windows")]
-        {
-            use platform::windows::window_ext::{
-                get_cursor_pos, hwnd_from_raw, move_window_no_activate,
-            };
-            use raw_window_handle::HasWindowHandle;
-
-            if let Some((cx_px, cy_px)) = get_cursor_pos() {
-                let dx = cx_px - drag.start_cursor_px.0;
-                let dy = cy_px - drag.start_cursor_px.1;
-                if !drag.moved && (dx * dx + dy * dy) >= 20 {
-                    drag.moved = true;
-                }
-                if drag.moved {
-                    let nx = drag.start_win_origin_px.0 + dx;
-                    let ny = drag.start_win_origin_px.1 + dy;
-                    if let Ok(handle) = HasWindowHandle::window_handle(window) {
-                        if let Some(hwnd) = hwnd_from_raw(handle.as_raw()) {
-                            move_window_no_activate(hwnd, nx, ny);
-                            self.resting_origin_px = (nx, ny);
-                        }
-                    }
-                }
-            }
+        // Guard against missed MouseUpEvent (e.g. compositor/WM cancelled pointer grab).
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.finish_non_windows_drag(window, cx);
+            return;
         }
 
         #[cfg(target_os = "macos")]
@@ -383,9 +450,11 @@ impl FloatingWidgetView {
                 if drag.moved {
                     let nx = drag.start_win_origin_px.0 + dx;
                     let ny = drag.start_win_origin_px.1 + dy;
-                    if let Ok(handle) = HasWindowHandle::window_handle(window) {
-                        move_window(handle.as_raw(), nx, ny);
-                        self.resting_origin_px = (nx, ny);
+                    if (nx, ny) != self.resting_origin_px {
+                        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+                            move_window(handle.as_raw(), nx, ny);
+                            self.resting_origin_px = (nx, ny);
+                        }
                     }
                 }
             }
@@ -407,8 +476,10 @@ impl FloatingWidgetView {
                         if drag.moved {
                             let nx = drag.start_win_origin_px.0 + dx;
                             let ny = drag.start_win_origin_px.1 + dy;
-                            move_x11_window(handle.as_raw(), nx, ny);
-                            self.resting_origin_px = (nx, ny);
+                            if (nx, ny) != self.resting_origin_px {
+                                move_x11_window(handle.as_raw(), nx, ny);
+                                self.resting_origin_px = (nx, ny);
+                            }
                         }
                     }
                 }
@@ -416,66 +487,13 @@ impl FloatingWidgetView {
         }
 
         self.drag = Some(drag);
-        let _ = cx;
     }
 
-    fn on_left_mouse_up(
-        &mut self,
-        _ev: &MouseUpEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    #[cfg(not(target_os = "windows"))]
+    fn finish_non_windows_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else {
             return;
         };
-
-        #[cfg(target_os = "windows")]
-        {
-            use platform::geometry::snap_floating_rect_to_work_area;
-            use platform::windows::theme::monitor_work_area_for_point;
-            use platform::windows::window_ext::{
-                get_window_rect, hwnd_from_raw, move_window_no_activate, release_mouse_capture,
-            };
-            use raw_window_handle::HasWindowHandle;
-
-            release_mouse_capture();
-
-            let Ok(handle) = HasWindowHandle::window_handle(window) else {
-                return;
-            };
-            let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
-                return;
-            };
-            let Some(rect) = get_window_rect(hwnd) else {
-                return;
-            };
-
-            if !drag.moved {
-                let anchor = PanelAnchor::FloatingWidget(rect);
-                let state = self.state.clone();
-                cx.defer(move |cx| {
-                    handle_platform_event(&state, PlatformEvent::TogglePanel(anchor), cx);
-                });
-                return;
-            }
-
-            let work = monitor_work_area_for_point(rect.center_x(), rect.center_y());
-            let ((final_x, final_y), edge) = snap_floating_rect_to_work_area(rect, work, 28, 6);
-
-            self.snap_edge = edge;
-            self.resting_origin_px = (final_x, final_y);
-            move_window_no_activate(hwnd, final_x, final_y);
-
-            self.state.update(cx, |s, _| {
-                s.prefs.floating_origin_px = Some((final_x, final_y));
-                s.prefs.floating_snap_edge = edge;
-                s.persist_preferences();
-            });
-
-            if edge != SnapEdge::None {
-                self.schedule_edge_tuck(window, cx);
-            }
-        }
 
         #[cfg(target_os = "macos")]
         {
@@ -646,15 +664,24 @@ impl Render for FloatingWidgetView {
         }
 
         // Auto-resize capsule smoothly whenever user toggles visible bar columns or running count changes.
+        // Defer resizing while an active drag is underway so live worker ticks never hijack the window position.
         let target_size = floating_window_size_dip(mode, &metrics);
-        if (target_size.0 - self.last_applied_size_dip.0).abs() > 1.0
-            || (target_size.1 - self.last_applied_size_dip.1).abs() > 1.0
+        if !self.is_dragging()
+            && ((target_size.0 - self.last_applied_size_dip.0).abs() > 1.0
+                || (target_size.1 - self.last_applied_size_dip.1).abs() > 1.0)
         {
             self.last_applied_size_dip = target_size;
             let (nw, nh) = target_size;
-            window.defer(cx, move |window, _| {
+            let weak_view = cx.entity().downgrade();
+            window.defer(cx, move |window, cx| {
                 window.resize(gpui::size(px(nw), px(nh)));
-                reposition_after_mode_switch(window, nw, nh);
+                if let Some(new_origin) = reposition_after_mode_switch(window, nw, nh) {
+                    let _ = weak_view.update(cx, |view, _| {
+                        if !view.tucked {
+                            view.resting_origin_px = new_origin;
+                        }
+                    });
+                }
             });
         }
 
@@ -674,14 +701,17 @@ impl Render for FloatingWidgetView {
             FloatingWidgetMode::Capsule => self.render_capsule(&metrics, bg, border),
         };
 
-        div()
+        let root = div()
             .id("floating-widget-root")
             .size_full()
             .bg(transparent_black())
             .cursor_pointer()
             .font_family(platform::ui_font_family())
             .text_color(Palette::text())
-            .on_hover(cx.listener(|this, &inside, window, cx| {
+            .on_hover(cx.listener(|this, &inside: &bool, window, cx| {
+                if this.is_dragging() && !inside {
+                    return;
+                }
                 this.hovered = inside;
                 if inside {
                     this.tuck_generation = this.tuck_generation.wrapping_add(1);
@@ -693,11 +723,49 @@ impl Render for FloatingWidgetView {
                 }
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_mouse_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_left_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_right_mouse_up))
-            .child(content)
+            .child(content);
+
+        #[cfg(target_os = "windows")]
+        {
+            root
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            // Register window-wide capture-phase MouseMove/MouseUp listeners via `window.on_mouse_event`
+            // (unlike `div().on_mouse_move/up`, these still fire when a fast drag moves outside the
+            // 38px-tall capsule hitbox!).
+            let view_for_move = cx.entity().downgrade();
+            let view_for_up = cx.entity().downgrade();
+            let drag_hook = canvas(
+                |_bounds, _window, _cx| (),
+                move |_bounds, _, window, _cx| {
+                    let move_view = view_for_move.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let _ = move_view.update(cx, |this, cx| {
+                                this.on_window_mouse_move(ev, window, cx);
+                            });
+                        }
+                    });
+                    let up_view = view_for_up.clone();
+                    window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                            let _ = up_view.update(cx, |this, cx| {
+                                this.finish_non_windows_drag(window, cx);
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .w(px(0.0))
+            .h(px(0.0));
+
+            root.on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_mouse_down))
+                .child(drag_hook)
+        }
     }
 }
 
@@ -866,6 +934,21 @@ impl FloatingWidgetView {
 }
 
 #[cfg(target_os = "windows")]
+fn attach_windows_drag_notifier(
+    window: &Window,
+    notifier: async_channel::Sender<platform::windows::window_ext::FloatingDragNotification>,
+) {
+    use platform::windows::window_ext::{hwnd_from_raw, set_floating_drag_notifier};
+    use raw_window_handle::HasWindowHandle;
+
+    if let Ok(handle) = HasWindowHandle::window_handle(window) {
+        if let Some(hwnd) = hwnd_from_raw(handle.as_raw()) {
+            set_floating_drag_notifier(hwnd, notifier);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn init_floating_window_platform(
     window: &Window,
     w_dip: f32,
@@ -1025,7 +1108,11 @@ fn init_floating_window_platform(
     (saved_origin.unwrap_or((120, 120)), saved_edge)
 }
 
-pub fn reposition_after_mode_switch(window: &Window, new_w_dip: f32, new_h_dip: f32) {
+pub fn reposition_after_mode_switch(
+    window: &Window,
+    new_w_dip: f32,
+    new_h_dip: f32,
+) -> Option<(i32, i32)> {
     #[cfg(target_os = "windows")]
     {
         use platform::windows::theme::monitor_work_area_for_point;
@@ -1034,15 +1121,9 @@ pub fn reposition_after_mode_switch(window: &Window, new_w_dip: f32, new_h_dip: 
         };
         use raw_window_handle::HasWindowHandle;
 
-        let Ok(handle) = HasWindowHandle::window_handle(window) else {
-            return;
-        };
-        let Some(hwnd) = hwnd_from_raw(handle.as_raw()) else {
-            return;
-        };
-        let Some(old) = get_window_rect(hwnd) else {
-            return;
-        };
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let hwnd = hwnd_from_raw(handle.as_raw())?;
+        let old = get_window_rect(hwnd)?;
 
         let scale = get_window_dpi(hwnd) as f32 / 96.0;
         let new_w = (new_w_dip * scale).round() as i32;
@@ -1059,6 +1140,7 @@ pub fn reposition_after_mode_switch(window: &Window, new_w_dip: f32, new_h_dip: 
         let clamped_x = raw_x.clamp(work.left, (work.right - new_w).max(work.left));
         let clamped_y = raw_y.clamp(work.top, (work.bottom - new_h).max(work.top));
         set_window_rect_no_activate(hwnd, clamped_x, clamped_y, new_w, new_h);
+        Some((clamped_x, clamped_y))
     }
 
     #[cfg(target_os = "macos")]
@@ -1068,12 +1150,8 @@ pub fn reposition_after_mode_switch(window: &Window, new_w_dip: f32, new_h_dip: 
         };
         use raw_window_handle::HasWindowHandle;
 
-        let Ok(handle) = HasWindowHandle::window_handle(window) else {
-            return;
-        };
-        let Some(old) = get_window_rect(handle.as_raw()) else {
-            return;
-        };
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let old = get_window_rect(handle.as_raw())?;
         let new_w = new_w_dip.round() as i32;
         let new_h = new_h_dip.round() as i32;
         let work = monitor_work_area_for_point(old.center_x(), old.center_y());
@@ -1086,6 +1164,7 @@ pub fn reposition_after_mode_switch(window: &Window, new_w_dip: f32, new_h_dip: 
         let clamped_x = raw_x.clamp(work.left, (work.right - new_w).max(work.left));
         let clamped_y = raw_y.clamp(work.top, (work.bottom - new_h).max(work.top));
         set_window_rect(handle.as_raw(), clamped_x, clamped_y, new_w_dip, new_h_dip);
+        Some((clamped_x, clamped_y))
     }
 
     #[cfg(target_os = "linux")]
@@ -1095,12 +1174,8 @@ pub fn reposition_after_mode_switch(window: &Window, new_w_dip: f32, new_h_dip: 
         };
         use raw_window_handle::HasWindowHandle;
 
-        let Ok(handle) = HasWindowHandle::window_handle(window) else {
-            return;
-        };
-        let Some(old) = get_x11_window_rect(handle.as_raw()) else {
-            return;
-        };
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let old = get_x11_window_rect(handle.as_raw())?;
         let new_w = new_w_dip.round() as i32;
         let new_h = new_h_dip.round() as i32;
         let work = primary_work_area();
@@ -1113,8 +1188,12 @@ pub fn reposition_after_mode_switch(window: &Window, new_w_dip: f32, new_h_dip: 
         let clamped_x = raw_x.clamp(work.left, (work.right - new_w).max(work.left));
         let clamped_y = raw_y.clamp(work.top, (work.bottom - new_h).max(work.top));
         set_x11_window_rect(handle.as_raw(), clamped_x, clamped_y, new_w, new_h);
+        Some((clamped_x, clamped_y))
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    let _ = (window, new_w_dip, new_h_dip);
+    {
+        let _ = (window, new_w_dip, new_h_dip);
+        None
+    }
 }

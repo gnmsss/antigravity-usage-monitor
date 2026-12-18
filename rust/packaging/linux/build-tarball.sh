@@ -17,7 +17,7 @@ if [ -n "${APP_VERSION:-}" ]; then
   VERSION="${APP_VERSION#v}"
 else
   VERSION="$(awk -F'"' '/^[[:space:]]*version[[:space:]]*=/{print $2; exit}' "$RUST_ROOT/Cargo.toml")"
-  VERSION="${VERSION:-0.7.1}"
+  VERSION="${VERSION:-0.7.2}"
 fi
 
 if [ -n "$CARGO_TARGET" ]; then

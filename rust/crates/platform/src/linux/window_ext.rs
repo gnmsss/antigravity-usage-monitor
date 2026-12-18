@@ -1,13 +1,40 @@
+use std::cell::RefCell;
+
 use raw_window_handle::RawWindowHandle;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ConfigureWindowAux, ConnectionExt, ImageFormat, PropMode, Visualtype,
     Window as XWindow,
 };
+use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 
 use crate::geometry::compute_panel_origin;
 use crate::{DesktopCapabilities, PanelAnchor, ScreenRect};
+
+thread_local! {
+    /// Cached per-thread X11 connection so high-frequency floating widget drag moves and
+    /// pointer queries reuse a single persistent socket instead of reconnecting per event.
+    static X11_CONN: RefCell<Option<(RustConnection, usize)>> = const { RefCell::new(None) };
+}
+
+fn with_x11_conn<T>(f: impl Fn(&RustConnection, usize) -> Option<T>) -> Option<T> {
+    X11_CONN.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        if borrow.is_none() {
+            *borrow = x11rb::connect(None).ok();
+        }
+        if let Some((conn, screen_num)) = borrow.as_ref() {
+            if let Some(res) = f(conn, *screen_num) {
+                return Some(res);
+            }
+        }
+        // Connection may have gone stale after an X server reset; reconnect once and retry.
+        *borrow = x11rb::connect(None).ok();
+        let (conn, screen_num) = borrow.as_ref()?;
+        f(conn, *screen_num)
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinuxDesktopEnv {
@@ -243,52 +270,60 @@ pub fn move_x11_window(raw: RawWindowHandle, x: i32, y: i32) {
     let Some(win) = x11_window_from_raw(raw) else {
         return;
     };
-    let Ok((conn, _)) = x11rb::connect(None) else {
-        return;
-    };
-    let _ = conn.configure_window(win, &ConfigureWindowAux::new().x(x).y(y));
-    let _ = conn.flush();
+    let _ = with_x11_conn(|conn, _| {
+        conn.configure_window(win, &ConfigureWindowAux::new().x(x).y(y))
+            .ok()?;
+        conn.flush().ok()?;
+        Some(())
+    });
 }
 
 pub fn set_x11_window_rect(raw: RawWindowHandle, x: i32, y: i32, w: i32, h: i32) {
     let Some(win) = x11_window_from_raw(raw) else {
         return;
     };
-    let Ok((conn, _)) = x11rb::connect(None) else {
-        return;
-    };
-    let _ = conn.configure_window(
-        win,
-        &ConfigureWindowAux::new()
-            .x(x)
-            .y(y)
-            .width(w.max(1) as u32)
-            .height(h.max(1) as u32),
-    );
-    let _ = conn.flush();
+    let _ = with_x11_conn(|conn, _| {
+        conn.configure_window(
+            win,
+            &ConfigureWindowAux::new()
+                .x(x)
+                .y(y)
+                .width(w.max(1) as u32)
+                .height(h.max(1) as u32),
+        )
+        .ok()?;
+        conn.flush().ok()?;
+        Some(())
+    });
 }
 
 pub fn get_x11_window_rect(raw: RawWindowHandle) -> Option<ScreenRect> {
     let win = x11_window_from_raw(raw)?;
-    let (conn, screen_num) = x11rb::connect(None).ok()?;
-    let root = conn.setup().roots.get(screen_num)?.root;
-    let geom = conn.get_geometry(win).ok()?.reply().ok()?;
-    let coords = conn.translate_coordinates(win, root, 0, 0).ok()?.reply().ok()?;
-    let left = coords.dst_x as i32;
-    let top = coords.dst_y as i32;
-    Some(ScreenRect::new(
-        left,
-        top,
-        left + geom.width as i32,
-        top + geom.height as i32,
-    ))
+    with_x11_conn(|conn, screen_num| {
+        let root = conn.setup().roots.get(screen_num)?.root;
+        let geom = conn.get_geometry(win).ok()?.reply().ok()?;
+        let coords = conn
+            .translate_coordinates(win, root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        let left = coords.dst_x as i32;
+        let top = coords.dst_y as i32;
+        Some(ScreenRect::new(
+            left,
+            top,
+            left + geom.width as i32,
+            top + geom.height as i32,
+        ))
+    })
 }
 
 pub fn get_x11_cursor_pos() -> Option<(i32, i32)> {
-    let (conn, screen_num) = x11rb::connect(None).ok()?;
-    let root = conn.setup().roots.get(screen_num)?.root;
-    let reply = conn.query_pointer(root).ok()?.reply().ok()?;
-    Some((reply.root_x as i32, reply.root_y as i32))
+    with_x11_conn(|conn, screen_num| {
+        let root = conn.setup().roots.get(screen_num)?.root;
+        let reply = conn.query_pointer(root).ok()?.reply().ok()?;
+        Some((reply.root_x as i32, reply.root_y as i32))
+    })
 }
 
 pub fn primary_work_area() -> ScreenRect {

@@ -125,7 +125,9 @@ pub fn move_window(raw: RawWindowHandle, x: i32, y: i32) {
     let primary_h = primary_screen_height(mtm);
     let cur = win.frame();
     let next = top_left_to_cocoa_rect(x, y, cur.size.width, cur.size.height, primary_h);
-    win.setFrame_display(next, true);
+    // Use `setFrameOrigin` so dragging repositions the compositor window directly without
+    // forcing a redundant synchronous AppKit view redraw on every drag step.
+    win.setFrameOrigin(next.origin);
 }
 
 pub fn set_window_rect(raw: RawWindowHandle, x: i32, y: i32, w: f32, h: f32) {

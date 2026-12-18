@@ -9,8 +9,8 @@ use usage_core::{
 };
 
 use crate::state::{
-    AppState, check_for_updates, install_available_update, reconcile_floating_window_mode,
-    sync_floating_window,
+    AppState, check_for_updates, dismiss_update_and_close_prompt, install_available_update,
+    reconcile_floating_window_mode, sync_floating_window,
 };
 use crate::theme::{Palette, hex};
 use crate::ui::star_icon::four_point_star;
@@ -1646,10 +1646,10 @@ impl SettingsWindowView {
                     .when(!is_dismissed && !busy, |el| {
                         el.child(action_pill(
                             "btn-upd-skip".into(),
-                            "忽略此版本".into(),
+                            "跳过此版本".into(),
                             false,
                             move |cx| {
-                                st_dismiss.update(cx, |s, cx| s.dismiss_available_update(cx));
+                                dismiss_update_and_close_prompt(&st_dismiss, cx);
                             },
                         ))
                     })

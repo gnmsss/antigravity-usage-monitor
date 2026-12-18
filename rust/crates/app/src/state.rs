@@ -18,6 +18,9 @@ use crate::ui::dashboard::{DASHBOARD_HEIGHT_DIP, DASHBOARD_WIDTH_DIP, DashboardW
 use crate::ui::floating_widget::{FloatingWidgetView, floating_window_size_dip};
 use crate::ui::panel::{MainPanelView, PANEL_EXPANDED_HEIGHT_DIP, PANEL_HEIGHT_DIP, PANEL_WIDTH_DIP};
 use crate::ui::settings::{SETTINGS_HEIGHT_DIP, SETTINGS_WIDTH_DIP, SettingsTab, SettingsWindowView};
+use crate::ui::update_prompt::{
+    UPDATE_PROMPT_HEIGHT_DIP, UPDATE_PROMPT_WIDTH_DIP, UpdatePromptWindowView,
+};
 use crate::worker::{EngineWorker, WorkerMessage, WorkerUpdate};
 
 /// Shared application state observed by the GPUI main panel, wide dashboard window,
@@ -47,11 +50,13 @@ pub struct AppState {
     pub dashboard_window: Option<AnyWindowHandle>,
     pub floating_window: Option<AnyWindowHandle>,
     pub settings_window: Option<AnyWindowHandle>,
+    pub update_prompt_window: Option<AnyWindowHandle>,
     pub last_panel_dismissed_at: Option<Instant>,
     pub panel_opening: bool,
     pub dashboard_opening: bool,
     pub floating_opening: bool,
     pub settings_opening: bool,
+    pub update_prompt_opening: bool,
     pub screenshot_mode: bool,
     pub update_phase: UpdatePhase,
     pub available_update: Option<AppUpdateInfo>,
@@ -93,11 +98,13 @@ impl AppState {
             dashboard_window: None,
             floating_window: None,
             settings_window: None,
+            update_prompt_window: None,
             last_panel_dismissed_at: None,
             panel_opening: false,
             dashboard_opening: false,
             floating_opening: false,
             settings_opening: false,
+            update_prompt_opening: false,
             screenshot_mode: false,
             update_phase: UpdatePhase::Idle,
             available_update: None,
@@ -402,6 +409,13 @@ impl AppState {
         }
     }
 
+    pub fn mark_update_prompt_closed(&mut self, handle: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.update_prompt_window == Some(handle) {
+            self.update_prompt_window = None;
+            cx.notify();
+        }
+    }
+
     pub fn is_update_dismissed(&self) -> bool {
         let Some(ref info) = self.available_update else {
             return false;
@@ -431,7 +445,7 @@ impl AppState {
         if let Some(ref info) = self.available_update {
             let ver = info.version.clone();
             self.prefs.dismissed_update_version = ver.clone();
-            self.update_status_text = Some(format!("已忽略 v{ver}，仍可随时更新"));
+            self.update_status_text = Some(format!("已跳过 v{ver}，仍可随时更新"));
             self.persist_preferences();
             cx.notify();
         }
@@ -889,6 +903,116 @@ pub fn open_settings_window(state_entity: &Entity<AppState>, cx: &mut App) {
     .detach();
 }
 
+pub fn open_update_prompt_window(state_entity: &Entity<AppState>, cx: &mut App) {
+    if state_entity.read(cx).available_update.is_none() {
+        return;
+    }
+
+    if let Some(existing) = state_entity.read(cx).update_prompt_window {
+        let _ = existing.update(cx, |_, window, _| {
+            window.activate_window();
+        });
+        return;
+    }
+    if state_entity.read(cx).update_prompt_opening {
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    platform::windows::window_ext::allow_current_process_foreground();
+
+    let version_title = state_entity
+        .read(cx)
+        .available_update
+        .as_ref()
+        .map(|u| format!("发现新版本 v{} — Antigravity Usage Monitor", u.version))
+        .unwrap_or_else(|| "软件更新 — Antigravity Usage Monitor".to_string());
+
+    state_entity.update(cx, |s, _| {
+        s.update_prompt_opening = true;
+    });
+
+    let state_for_view = state_entity.clone();
+    let state_for_done = state_entity.clone();
+
+    let bounds = Bounds::centered(
+        None,
+        size(px(UPDATE_PROMPT_WIDTH_DIP), px(UPDATE_PROMPT_HEIGHT_DIP)),
+        cx,
+    );
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(version_title.into()),
+            appears_transparent: false,
+            traffic_light_position: None,
+        }),
+        focus: true,
+        show: true,
+        kind: WindowKind::Normal,
+        is_movable: true,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Opaque,
+        app_id: Some("antigravity-usage-monitor.update".to_string()),
+        ..Default::default()
+    };
+
+    cx.spawn(async move |cx| {
+        let open_res = cx
+            .open_window(options, move |window, cx| {
+                cx.new(|cx| UpdatePromptWindowView::new(state_for_view, window, cx))
+            })
+            .await;
+
+        let _ = cx.update(|cx| {
+            state_for_done.update(cx, |state, cx| {
+                state.update_prompt_opening = false;
+                if let Ok(handle) = open_res {
+                    state.update_prompt_window = Some(handle.into());
+                }
+                cx.notify();
+            });
+            if let Ok(handle) = open_res {
+                let _ = handle.update(cx, |_, window, _| {
+                    window.activate_window();
+                });
+            }
+        });
+    })
+    .detach();
+}
+
+pub fn close_update_prompt_window(state_entity: &Entity<AppState>, cx: &mut App) {
+    let existing = state_entity.read(cx).update_prompt_window;
+    let Some(handle) = existing else {
+        return;
+    };
+    state_entity.update(cx, |s, cx| {
+        s.mark_update_prompt_closed(handle, cx);
+    });
+    if handle
+        .update(cx, |_, window, _| {
+            window.remove_window();
+        })
+        .is_err()
+    {
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+        });
+    }
+}
+
+pub fn dismiss_update_and_close_prompt(state_entity: &Entity<AppState>, cx: &mut App) {
+    state_entity.update(cx, |s, cx| {
+        s.dismiss_available_update(cx);
+    });
+    close_update_prompt_window(state_entity, cx);
+}
+
 pub fn sync_floating_window(state_entity: &Entity<AppState>, enabled: bool, cx: &mut App) {
     if !enabled {
         let existing = state_entity.read(cx).floating_window;
@@ -1098,7 +1222,8 @@ pub fn check_for_updates(state_entity: &Entity<AppState>, manual: bool, cx: &mut
             return;
         };
         let _ = cx.update(|cx| {
-            state_for_done.update(cx, |s, cx| {
+            let should_open_prompt = state_for_done.update(cx, |s, cx| {
+                let mut open_prompt = false;
                 match result {
                     UpdateCheckResult::UpdateAvailable(info) => {
                         let ver = info.version.clone();
@@ -1110,7 +1235,7 @@ pub fn check_for_updates(state_entity: &Entity<AppState>, manual: bool, cx: &mut
                         s.update_phase = UpdatePhase::Available(info);
                         let dismissed = s.is_update_dismissed();
                         s.update_status_text = Some(if dismissed {
-                            format!("已忽略 v{ver}，仍可随时更新")
+                            format!("已跳过 v{ver}，仍可随时更新")
                         } else {
                             format!("发现新版本 v{ver}")
                         });
@@ -1118,13 +1243,17 @@ pub fn check_for_updates(state_entity: &Entity<AppState>, manual: bool, cx: &mut
                             && s.last_notified_update_version.as_deref() != Some(ver.as_str())
                         {
                             s.last_notified_update_version = Some(ver.clone());
-                            s.host.show_notification(
-                                "发现新版本可用".to_string(),
-                                format!(
-                                    "Antigravity Usage Monitor v{ver} 已发布，可在设置中心一键更新。"
-                                ),
-                                NotificationSeverity::Info,
-                            );
+                            if !manual && !s.screenshot_mode && s.settings_window.is_none() {
+                                open_prompt = true;
+                            } else if !s.screenshot_mode {
+                                s.host.show_notification(
+                                    "发现新版本可用".to_string(),
+                                    format!(
+                                        "Antigravity Usage Monitor v{ver} 已发布，可跳过此版本或一键更新。"
+                                    ),
+                                    NotificationSeverity::Info,
+                                );
+                            }
                         }
                     }
                     UpdateCheckResult::UpToDate { current } => {
@@ -1146,7 +1275,11 @@ pub fn check_for_updates(state_entity: &Entity<AppState>, manual: bool, cx: &mut
                     }
                 }
                 cx.notify();
+                open_prompt
             });
+            if should_open_prompt {
+                open_update_prompt_window(&state_for_done, cx);
+            }
         });
     })
     .detach();
