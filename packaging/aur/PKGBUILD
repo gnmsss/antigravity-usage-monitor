@@ -1,6 +1,6 @@
 # Maintainer: Antigravity Usage Monitor <noreply@users.noreply.github.com>
 pkgname=antigravity-usage-monitor-bin
-pkgver=0.7.1
+pkgver=0.7.2
 pkgrel=1
 pkgdesc="Native Rust + GPUI desktop monitor for Antigravity official quota and local token usage"
 arch=('x86_64' 'aarch64')
@@ -13,10 +13,10 @@ optdepends=(
 )
 provides=('antigravity-usage-monitor')
 conflicts=('antigravity-usage-monitor')
-source_x86_64=("https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.1/AntigravityUsageMonitor-v${pkgver}-linux-x86_64.tar.gz")
-source_aarch64=("https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.1/AntigravityUsageMonitor-v${pkgver}-linux-aarch64.tar.gz")
-sha256sums_x86_64=('3615b6271bf462b2337d0a73de98031cb14c11704f2bd531d59efc47d9ac3160')
-sha256sums_aarch64=('013e92d3384f2f01d55450bf8514ad2224e701d7324d2102337494e5ca02629b')
+source_x86_64=("https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.2/AntigravityUsageMonitor-v${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("https://github.com/gnmsss/antigravity-usage-monitor/releases/download/v0.7.2/AntigravityUsageMonitor-v${pkgver}-linux-aarch64.tar.gz")
+sha256sums_x86_64=('d09c1f82b53a58712e9baf1eea7ff496a022727f811339648561641ca1a01261')
+sha256sums_aarch64=('12b8bd0fb3d45aa3439f734f918f69d31f10004fc1f00375480337a49f7856a3')
 
 package() {
   local stage="${srcdir}/AntigravityUsageMonitor-v${pkgver}-linux-${CARCH}"
